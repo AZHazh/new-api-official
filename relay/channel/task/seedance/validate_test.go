@@ -306,7 +306,7 @@ func TestBuildRequestBodyUsesCommonJSONRoundTrip(t *testing.T) {
 	assert.JSONEq(t, `{"model":"seedance-2.0-mini-t2v","prompt":"x"}`, buffer.String())
 }
 
-func TestBuildRequestBodyPreservesHailuoMultiContent(t *testing.T) {
+func TestBuildRequestBodyNormalizesHailuoMultiContent(t *testing.T) {
 	context, info := validateRequest(t, "/v1/videos", `{"model":"hailuo-h3-global-multi","prompt":"replace @Video 1 with @Image 1","seconds":"5","metadata":{"resolution":"768P","ratio":"16:9","content":[{"type":"image_url","image_url":{"url":"https://cdn.example/image.png"}},{"type":"video_url","video_url":{"url":"https://cdn.example/video.mp4"}}]}}`)
 	info.UpstreamModelName = "hailuo-h3-global-multi"
 
@@ -319,13 +319,11 @@ func TestBuildRequestBodyPreservesHailuoMultiContent(t *testing.T) {
 		"model":"hailuo-h3-global-multi",
 		"prompt":"replace @Video 1 with @Image 1",
 		"seconds":"5",
+		"images":["https://cdn.example/image.png"],
 		"metadata":{
 			"resolution":"768P",
 			"ratio":"16:9",
-			"content":[
-				{"type":"image_url","image_url":{"url":"https://cdn.example/image.png"}},
-				{"type":"video_url","video_url":{"url":"https://cdn.example/video.mp4"}}
-			]
+			"video_urls":["https://cdn.example/video.mp4"]
 		}
 	}`, string(body))
 }

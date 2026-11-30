@@ -1,5 +1,7 @@
 package seedance
 
+import relaycommon "github.com/QuantumNous/new-api/relay/common"
+
 // VideoRequest is the normalized request accepted by the Seedance main video
 // and Context IR protocols. Optional scalar fields are pointers so explicit
 // zero and false values survive the upstream JSON round trip.
@@ -111,18 +113,19 @@ type upstreamError struct {
 }
 
 type videoTaskResponse struct {
-	ID          string             `json:"id,omitempty"`
-	TaskID      string             `json:"task_id,omitempty"`
-	Object      string             `json:"object,omitempty"`
-	Model       string             `json:"model,omitempty"`
-	Status      string             `json:"status,omitempty"`
-	Progress    int                `json:"progress,omitempty"`
-	CreatedAt   int64              `json:"created_at,omitempty"`
-	CompletedAt int64              `json:"completed_at,omitempty"`
-	ExpiresAt   int64              `json:"expires_at,omitempty"`
-	Seconds     string             `json:"seconds,omitempty"`
-	Metadata    *videoTaskMetadata `json:"metadata,omitempty"`
-	Error       *upstreamError     `json:"error,omitempty"`
+	Usage       *relaycommon.TaskUsage `json:"usage,omitempty"`
+	ID          string                 `json:"id,omitempty"`
+	TaskID      string                 `json:"task_id,omitempty"`
+	Object      string                 `json:"object,omitempty"`
+	Model       string                 `json:"model,omitempty"`
+	Status      string                 `json:"status,omitempty"`
+	Progress    int                    `json:"progress,omitempty"`
+	CreatedAt   int64                  `json:"created_at,omitempty"`
+	CompletedAt int64                  `json:"completed_at,omitempty"`
+	ExpiresAt   int64                  `json:"expires_at,omitempty"`
+	Seconds     string                 `json:"seconds,omitempty"`
+	Metadata    *videoTaskMetadata     `json:"metadata,omitempty"`
+	Error       *upstreamError         `json:"error,omitempty"`
 }
 
 type videoTaskMetadata struct {
@@ -134,6 +137,7 @@ type videoTaskMetadata struct {
 }
 
 type contextIRTaskResponse struct {
+	Usage      *relaycommon.TaskUsage `json:"usage,omitempty"`
 	ID         string                 `json:"id,omitempty"`
 	TaskID     string                 `json:"task_id,omitempty"`
 	Status     string                 `json:"status,omitempty"`

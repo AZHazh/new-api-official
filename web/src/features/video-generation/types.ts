@@ -16,7 +16,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-
 export type VideoMediaKind = 'image' | 'video' | 'audio'
 
 export type VideoFieldWidget =
@@ -78,6 +77,7 @@ export type VideoGenerationModel = {
   fields: VideoCapabilityField[]
   media: VideoMediaRequirement[]
   priceUsd?: number
+  upstreamPricing?: boolean
   groupRatios: Record<string, number>
   groups: string[]
   defaultGroup?: string

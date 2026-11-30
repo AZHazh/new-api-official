@@ -16,7 +16,6 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-
 import {
   DEFAULT_MAX_UPLOAD_BYTES,
   MEDIA_ACCEPT,
@@ -562,6 +561,7 @@ export function normalizeVideoModel(raw: unknown): VideoGenerationModel | null {
     fields,
     media,
     priceUsd,
+    upstreamPricing: raw.upstream_pricing === true,
     groupRatios,
     groups,
     defaultGroup: firstString(raw.default_group, capability.default_group),

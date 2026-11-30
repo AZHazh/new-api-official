@@ -2,6 +2,8 @@ package controller
 
 import (
 	"fmt"
+	"io"
+	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -11,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay/channel/task/seedance"
 	"github.com/QuantumNous/new-api/setting"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
@@ -18,6 +21,66 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+func TestMiniMaxCatalogUsesUpstreamPricingForMappedAlias(t *testing.T) {
+	db := setupVideoGenerationCatalogTest(t)
+	mapping := `{"local-video":"minimax-h3-ow-i2v"}`
+	require.NoError(t, db.Create(&model.Channel{Id: 7301, Type: constant.ChannelTypeSeedance, Key: "key", Status: common.ChannelStatusEnabled, Models: "local-video", Group: "default", ModelMapping: &mapping}).Error)
+	require.NoError(t, db.Create(&model.Ability{Group: "default", Model: "local-video", ChannelId: 7301, Enabled: true}).Error)
+	catalog, err := buildVideoGenerationCatalog(&model.UserBase{Id: 81, Group: "default"}, "default", []string{"default"})
+	require.NoError(t, err)
+	require.Len(t, catalog.Models, 1)
+	assert.True(t, catalog.Models[0].UpstreamPricing)
+	assert.False(t, catalog.Models[0].PriceAvailable)
+	assert.Nil(t, catalog.Models[0].PriceUSD)
+	assert.Nil(t, catalog.Models[0].EstimatedPriceUSD)
+	assert.Equal(t, "images", catalog.Models[0].Capabilities.Media[0].Field)
+}
+
+func TestMiniMaxEstimateEndpointMapsModelAndDoesNotCreateTask(t *testing.T) {
+	db := setupVideoGenerationCatalogTest(t)
+	require.NoError(t, db.AutoMigrate(&model.Task{}, &model.User{}))
+	require.NoError(t, db.Create(&model.User{Id: 81, Username: "estimate-user", Quota: 12345}).Error)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/v1/video/generations/estimate", r.URL.Path)
+		body, err := io.ReadAll(r.Body)
+		assert.NoError(t, err)
+		var request map[string]any
+		assert.NoError(t, common.Unmarshal(body, &request))
+		assert.Equal(t, "minimax-h3-ow-t2v", request["model"])
+		_, _ = io.WriteString(w, `{"estimate_available":true,"amount":1,"currency":"USD","basis":"fixed"}`)
+	}))
+	defer server.Close()
+	previousFX := operation_setting.USDExchangeRate
+	operation_setting.USDExchangeRate = 7
+	t.Cleanup(func() { operation_setting.USDExchangeRate = previousFX })
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/video/generations/estimate", strings.NewReader(`{"model":"local-video","prompt":"move","seconds":"5"}`))
+	c.Request.Header.Set("Content-Type", "application/json")
+	common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeSeedance)
+	common.SetContextKey(c, constant.ContextKeyChannelBaseUrl, server.URL)
+	common.SetContextKey(c, constant.ContextKeyChannelKey, "estimate-key")
+	common.SetContextKey(c, constant.ContextKeyUserId, 81)
+	common.SetContextKey(c, constant.ContextKeyUserGroup, "default")
+	common.SetContextKey(c, constant.ContextKeyUsingGroup, "default")
+	c.Set("model_mapping", `{"local-video":"minimax-h3-ow-t2v"}`)
+	EstimateVideoGeneration(c)
+	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())
+	var result struct {
+		Data seedance.PriceEstimate `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &result))
+	require.NotNil(t, result.Data.Amount)
+	assert.InDelta(t, 1.5, *result.Data.Amount, 1e-12)
+	var count int64
+	require.NoError(t, db.Model(&model.Task{}).Count(&count).Error)
+	assert.Zero(t, count)
+	var user model.User
+	require.NoError(t, db.First(&user, 81).Error)
+	assert.Equal(t, 12345, user.Quota)
+	assert.Zero(t, user.UsedQuota)
+}
 
 func setupVideoGenerationCatalogTest(t *testing.T) *gorm.DB {
 	t.Helper()

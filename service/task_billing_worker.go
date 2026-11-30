@@ -58,13 +58,14 @@ func RefundTaskQuotaDurably(ctx context.Context, taskID int64, reason string) (*
 	return mutation, nil
 }
 
-// SettleTaskQuotaDurably confirms that a successful fixed-price task retains
-// its reservation. No upstream cost or token value participates.
+// SettleTaskQuotaDurably applies the final charge once, including any difference
+// from the reservation for tasks with a frozen upstream pricing contract.
 func SettleTaskQuotaDurably(ctx context.Context, taskID int64) (*model.TaskBillingMutation, error) {
 	mutation, err := model.SettleTaskBilling(taskID)
 	if err != nil {
 		return nil, err
 	}
+	invalidateDurableTaskBillingCaches(ctx, mutation.Task)
 	tryWriteTaskBillingEventLog(ctx, mutation.Event)
 	return mutation, nil
 }

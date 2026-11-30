@@ -255,19 +255,26 @@ describe('video generation contract', () => {
     })
   })
 
-  test('builds Hailuo multi media fields as metadata content', () => {
+  test('builds MiniMax multimodal image, video and audio arrays', () => {
     const model = modelFrom({
       media: [
         {
           type: 'image',
-          field: 'metadata.content',
+          field: 'images',
           role: 'reference',
           min_items: 0,
           max_items: 9,
         },
         {
           type: 'video',
-          field: 'metadata.content',
+          field: 'metadata.video_urls',
+          role: 'reference',
+          min_items: 0,
+          max_items: 3,
+        },
+        {
+          type: 'audio',
+          field: 'metadata.audio_urls',
           role: 'reference',
           min_items: 0,
           max_items: 3,
@@ -278,6 +285,8 @@ describe('video generation contract', () => {
     const videoRequirement = model.media[1]
     assert.ok(imageRequirement)
     assert.ok(videoRequirement)
+    const audioRequirement = model.media[2]
+    assert.ok(audioRequirement)
 
     const payload = buildGenerationPayload(
       model,
@@ -285,21 +294,15 @@ describe('video generation contract', () => {
       [
         uploadedAsset(imageRequirement, 'https://cdn.example/image.png'),
         uploadedAsset(videoRequirement, 'https://cdn.example/video.mp4'),
+        uploadedAsset(audioRequirement, 'https://cdn.example/audio.mp3'),
       ],
       'default'
     )
 
+    assert.deepEqual(payload.images, ['https://cdn.example/image.png'])
     assert.deepEqual(payload.metadata, {
-      content: [
-        {
-          type: 'image_url',
-          image_url: { url: 'https://cdn.example/image.png' },
-        },
-        {
-          type: 'video_url',
-          video_url: { url: 'https://cdn.example/video.mp4' },
-        },
-      ],
+      video_urls: ['https://cdn.example/video.mp4'],
+      audio_urls: ['https://cdn.example/audio.mp3'],
     })
   })
 

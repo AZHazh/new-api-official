@@ -64,13 +64,13 @@ func TestGenerationCapabilitiesForHailuoMultiModel(t *testing.T) {
 
 	require.Len(t, result.Media, 3)
 	assert.Equal(t, GenerationMediaCapability{
-		Type: "image", Field: "metadata.content", Role: "reference", MinItems: 0, MaxItems: 9,
+		Type: "image", Field: "images", Role: "reference", MinItems: 0, MaxItems: 9,
 	}, result.Media[0])
 	assert.Equal(t, GenerationMediaCapability{
-		Type: "video", Field: "metadata.content", Role: "reference", MinItems: 0, MaxItems: 3,
+		Type: "video", Field: "metadata.video_urls", Role: "reference", MinItems: 0, MaxItems: 3,
 	}, result.Media[1])
 	assert.Equal(t, GenerationMediaCapability{
-		Type: "audio", Field: "metadata.content", Role: "reference", MinItems: 0, MaxItems: 3,
+		Type: "audio", Field: "metadata.audio_urls", Role: "reference", MinItems: 0, MaxItems: 3,
 	}, result.Media[2])
 	assert.Equal(t, "adaptive", result.Defaults.AspectRatio)
 	assert.Equal(t, "768P", result.Defaults.Resolution)

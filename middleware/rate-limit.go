@@ -242,6 +242,10 @@ func UploadRateLimit() func(c *gin.Context) {
 	return rateLimitFactory(common.UploadRateLimitNum, common.UploadRateLimitDuration, "UP")
 }
 
+func VideoPriceEstimateRateLimit() func(c *gin.Context) {
+	return userRateLimitFactory(120, 60, "VIDEO-PRICE-ESTIMATE")
+}
+
 // SeedanceUploadRateLimit is an additional per-user guard. The authoritative
 // upstream-key aggregate limit runs in the upload controller after channel and
 // credential selection.

@@ -23,6 +23,7 @@ import (
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 )
 
@@ -185,9 +186,27 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 
 	// 4. 价格计算：基础模型价格
 	info.OriginModelName = modelName
-	priceData, err := helper.ModelPriceHelperPerCall(c, info)
-	if err != nil {
-		return nil, service.TaskErrorWrapper(err, "model_price_error", http.StatusBadRequest)
+	var priceData types.PriceData
+	var upstreamQuote *seedance.PriceEstimate
+	var err error
+	if miniMax, ok := adaptor.(*seedance.TaskAdaptor); ok && seedance.IsMiniMaxModel(info.UpstreamModelName) {
+		groupRatio := helper.HandleGroupRatio(c, info)
+		upstreamQuote, err = miniMax.EstimatePrice(c, info, groupRatio.GroupRatio)
+		if err != nil {
+			return nil, service.TaskErrorWrapperLocal(err, "price_estimate_failed", http.StatusBadGateway)
+		}
+		if !upstreamQuote.Available {
+			return nil, service.TaskErrorWrapperLocal(fmt.Errorf("upstream price estimate is unavailable"), "estimate_unavailable", http.StatusBadRequest)
+		}
+		priceData = types.PriceData{UsePrice: true, Quota: upstreamQuote.Quota, GroupRatioInfo: groupRatio}
+		if groupRatio.GroupRatio > 0 {
+			priceData.ModelPrice = *upstreamQuote.Amount / groupRatio.GroupRatio
+		}
+	} else {
+		priceData, err = helper.ModelPriceHelperPerCall(c, info)
+		if err != nil {
+			return nil, service.TaskErrorWrapper(err, "model_price_error", http.StatusBadRequest)
+		}
 	}
 	info.PriceData = priceData
 	_, durableBilling := adaptor.(channel.DeferredTaskSubmitResponseBuilder)
@@ -239,7 +258,7 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 
 	var durableTask *model.Task
 	if durableBilling {
-		if info.PriceData.FreeModel || info.PriceData.Quota <= 0 {
+		if upstreamQuote == nil && (info.PriceData.FreeModel || info.PriceData.Quota <= 0) {
 			return nil, service.TaskErrorWrapperLocal(
 				fmt.Errorf("Seedance model %s must have a positive fixed ModelPrice", modelName),
 				"model_price_not_configured",
@@ -264,6 +283,11 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 			PriceVersion:    fmt.Sprintf("model-price:%.12g", info.PriceData.ModelPrice),
 			QuoteBasis:      "maximum_fixed_model_price",
 			QuotaClamp:      info.QuotaClamp,
+		}
+		if upstreamQuote != nil {
+			durableTask.PrivateData.BillingContext.UpstreamPricing = upstreamQuote.Snapshot
+			durableTask.PrivateData.BillingContext.QuoteBasis = "upstream_" + upstreamQuote.Basis
+			durableTask.PrivateData.BillingContext.PriceVersion = "minimax-upstream-v1"
 		}
 		durableTask.SetData(map[string]any{
 			"model":  info.OriginModelName,

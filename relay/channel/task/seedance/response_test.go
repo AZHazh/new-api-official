@@ -231,6 +231,21 @@ func TestParseContextIRAndMidjourneyResults(t *testing.T) {
 	assert.Contains(t, string(midjourneyDetails.SafeData), "index=1")
 }
 
+func TestParseFinalMiniMaxUsageKeepsUpstreamCostPrivate(t *testing.T) {
+	for _, tc := range []struct{ action, body string }{
+		{ActionVideo, `{"id":"private","status":"completed","usage":{"amount":1.4,"currency":"CNY"},"metadata":{"url":"https://cdn.example/a.mp4"}}`},
+		{ActionContextIR, `{"data":{"task_id":"private","status":"SUCCESS","result_text":"enhanced","usage":{"amount":1.4,"currency":"CNY"}}}`},
+	} {
+		details, err := (&TaskAdaptor{}).ParseTaskResultDetailsForAction([]byte(tc.body), "task_public", tc.action)
+		require.NoError(t, err)
+		require.NotNil(t, details.Info.Usage)
+		require.NotNil(t, details.Info.Usage.Amount)
+		assert.Equal(t, 1.4, *details.Info.Usage.Amount)
+		assert.Equal(t, "CNY", details.Info.Usage.Currency)
+		assert.NotContains(t, string(details.SafeData), "usage")
+	}
+}
+
 func TestParseTaskFailurePreservesSafeReason(t *testing.T) {
 	details, err := (&TaskAdaptor{}).ParseTaskResultDetailsForAction(
 		[]byte(`{"id":"secret","status":"failed","error":{"code":"moderation","message":"prompt rejected"}}`),

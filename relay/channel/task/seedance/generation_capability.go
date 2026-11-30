@@ -132,7 +132,7 @@ func generationMediaCapabilities(capability ModelCapability) []GenerationMediaCa
 		maxImages := 2
 		if capability.Family == "flux-3-video" {
 			maxImages = 10
-		} else if capability.Family == "happyhorse-1.1" || capability.Family == "wan-2.7-spicy" || strings.Contains(capability.Name, "audio-drive") {
+		} else if capability.Family == "happyhorse-1.1" || capability.Family == "wan-2.7-spicy" || capability.Family == "hailuo-2.3" || strings.Contains(capability.Name, "audio-drive") {
 			maxImages = 1
 		}
 		add("image", "images", "reference", 1, maxImages)
@@ -143,10 +143,18 @@ func generationMediaCapabilities(capability ModelCapability) []GenerationMediaCa
 		}
 	case TaskKindMulti, TaskKindContextMulti:
 		switch capability.Family {
-		case "seedance-2.0", "hailuo-h3", "minimax-h3-context-ir":
+		case "seedance-2.0":
 			add("image", "metadata.content", "reference", 0, 9)
 			add("video", "metadata.content", "reference", 0, 3)
 			add("audio", "metadata.content", "reference", 0, 3)
+		case "hailuo-h3", "minimax-h3-context-ir", "minimax-h3-ow":
+			maxVideos := 3
+			if capability.Name == "minimax-h3-ow-r2v-fast" {
+				maxVideos = 1
+			}
+			add("image", "images", "reference", 0, 9)
+			add("video", "metadata.video_urls", "reference", 0, maxVideos)
+			add("audio", "metadata.audio_urls", "reference", 0, 3)
 		case "seedance-2.5":
 			add("image", "metadata.content", "reference", 0, 30)
 			add("video", "metadata.content", "reference", 0, 10)
@@ -253,7 +261,10 @@ func supportedResolutions(capability ModelCapability) []string {
 	case "flux-3-video":
 		return []string{"hd", "fhd"}
 	case "minimax-h3-ow":
-		return []string{"480p", "720p"}
+		if strings.Contains(capability.Name, "audio-drive") {
+			return []string{"480p", "720p"}
+		}
+		return []string{"480P", "768P", "1080P"}
 	case "zhenzhen-upscaler":
 		return []string{"720p", "1080p", "2k", "4k"}
 	case "zhenzhen-video":

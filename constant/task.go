@@ -35,5 +35,6 @@ func IsSeedanceVideoRequestPath(path string) bool {
 		path == "/v1/video/generations" ||
 		strings.HasPrefix(path, "/v1/video/generations/") ||
 		path == "/v1/midjourney/generations/video" ||
-		path == "/pg/video/generations"
+		path == "/pg/video/generations" ||
+		path == "/pg/video/generations/estimate"
 }

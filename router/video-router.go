@@ -30,6 +30,7 @@ func SetVideoRouter(router *gin.Engine) {
 	seedanceSessionSubmitRouter.Use(middleware.UserAuth(), middleware.ModelRequestRateLimit(), middleware.Distribute())
 	{
 		seedanceSessionSubmitRouter.POST("/video/generations", controller.SubmitVideoGeneration)
+		seedanceSessionSubmitRouter.POST("/video/generations/estimate", middleware.VideoPriceEstimateRateLimit(), controller.EstimateSessionVideoGeneration)
 	}
 
 	seedanceUploadRouter := router.Group("/v1")
@@ -52,6 +53,7 @@ func SetVideoRouter(router *gin.Engine) {
 	videoV1Router.Use(middleware.TokenAuth(), middleware.Distribute())
 	{
 		videoV1Router.POST("/video/generations", controller.RelayTask)
+		videoV1Router.POST("/video/generations/estimate", middleware.VideoPriceEstimateRateLimit(), controller.EstimateVideoGeneration)
 		videoV1Router.GET("/video/generations/:task_id", controller.RelayTaskFetch)
 		videoV1Router.POST("/videos/:video_id/remix", controller.RelayTask)
 	}

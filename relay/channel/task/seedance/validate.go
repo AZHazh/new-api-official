@@ -234,6 +234,26 @@ func validateModelRequest(req *VideoRequest, capability ModelCapability, metaFie
 	if err := validateMetadataForCapability(req, capability, metaFields); err != nil {
 		return err
 	}
+	if IsMiniMaxModel(capability.Name) {
+		if err := normalizeMiniMaxMedia(req); err != nil {
+			return err
+		}
+		// Send explicit defaults so the quoted duration/resolution also govern
+		// submission and the site's surcharge, even for API callers omitting them.
+		defaults := GenerationCapabilitiesForModel(capability).Defaults
+		if _, provided, err := requestedSeconds(req); err == nil && !provided && defaults.Duration != nil {
+			seconds := strconv.Itoa(*defaults.Duration)
+			req.Seconds = &seconds
+		}
+		if defaults.Resolution != "" {
+			if req.Metadata == nil {
+				req.Metadata = &VideoMetadata{}
+			}
+			if req.Metadata.Resolution == nil {
+				req.Metadata.Resolution = &defaults.Resolution
+			}
+		}
+	}
 	if err := validatePromptAndMedia(req, capability, prompt); err != nil {
 		return err
 	}
@@ -264,7 +284,7 @@ func validatePromptAndMedia(req *VideoRequest, capability ModelCapability, promp
 		maxImages := 2
 		if capability.Family == "flux-3-video" {
 			maxImages = 10
-		} else if capability.Family == "happyhorse-1.1" || capability.Family == "wan-2.7-spicy" || strings.Contains(capability.Name, "audio-drive") {
+		} else if capability.Family == "happyhorse-1.1" || capability.Family == "wan-2.7-spicy" || capability.Family == "hailuo-2.3" || strings.Contains(capability.Name, "audio-drive") {
 			maxImages = 1
 		}
 		if totalImages < 1 || totalImages > maxImages {
@@ -327,7 +347,19 @@ func validateMultiMedia(req *VideoRequest, capability ModelCapability, images, v
 		return nil
 	}
 	switch capability.Family {
-	case "seedance-2.0", "hailuo-h3":
+	case "minimax-h3-ow":
+		maxVideos := 3
+		if capability.Name == "minimax-h3-ow-r2v-fast" {
+			maxVideos = 1
+		}
+		if images > 9 || videos > maxVideos || audio > 3 {
+			return fmt.Errorf("model %s allows at most 9 images, %d videos, and 3 audio files", capability.Name, maxVideos)
+		}
+	case "hailuo-h3":
+		if images > 9 || videos > 3 || audio > 3 || images+videos+audio == 0 {
+			return fmt.Errorf("model %s requires 1 or more references, with at most 9 images, 3 videos, and 3 audio files", capability.Name)
+		}
+	case "seedance-2.0":
 		if len(req.Images) != 0 {
 			return fmt.Errorf("model %s requires all references in metadata.content", capability.Name)
 		}
@@ -483,7 +515,7 @@ func validateMetadataForCapability(req *VideoRequest, capability ModelCapability
 	case "happyhorse-1.1", "hailuo-2.3":
 	case "hailuo-h3":
 		if capability.Kind == TaskKindMulti {
-			allowed = mergeSets(allowed, stringSet("content"))
+			allowed = mergeSets(allowed, stringSet("content", "video_url", "video_urls", "audio_url", "audio_urls"))
 		}
 	case "flux-3-video":
 		allowed = mergeSets(allowed, stringSet("draft", "generate_audio", "safety_tolerance"))
@@ -496,6 +528,8 @@ func validateMetadataForCapability(req *VideoRequest, capability ModelCapability
 	case "minimax-h3-ow":
 		if strings.Contains(capability.Name, "audio-drive") {
 			allowed = mergeSets(allowed, stringSet("audio_url", "audio_urls"))
+		} else {
+			allowed = mergeSets(allowed, stringSet("content", "video_url", "video_urls", "audio_url", "audio_urls"))
 		}
 	case "minimax-h3-context-ir":
 		if capability.Kind == TaskKindContextMulti {

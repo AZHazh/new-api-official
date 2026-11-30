@@ -120,7 +120,7 @@ func parseVideoResult(responseBody []byte, publicTaskID string) (*TaskResultDeta
 	if err := common.Unmarshal(responseBody, &response); err != nil {
 		return nil, fmt.Errorf("unmarshal Seedance video result: %w", err)
 	}
-	info := &relaycommon.TaskInfo{TaskID: firstNonEmpty(response.ID, response.TaskID)}
+	info := &relaycommon.TaskInfo{TaskID: firstNonEmpty(response.ID, response.TaskID), Usage: response.Usage}
 	setMappedStatus(info, response.Status, response.Error)
 	setProgress(info, response.Progress)
 
@@ -195,9 +195,12 @@ func parseContextIRResult(responseBody []byte) (*TaskResultDetails, error) {
 		return nil, fmt.Errorf("unmarshal Context IR result: %w", err)
 	}
 	if response.Data != nil {
+		if response.Data.Usage == nil {
+			response.Data.Usage = response.Usage
+		}
 		response = *response.Data
 	}
-	info := &relaycommon.TaskInfo{TaskID: firstNonEmpty(response.TaskID, response.ID)}
+	info := &relaycommon.TaskInfo{TaskID: firstNonEmpty(response.TaskID, response.ID), Usage: response.Usage}
 	setMappedStatus(info, response.Status, response.Error)
 	setProgress(info, response.Progress)
 	if info.Status == string(model.TaskStatusSuccess) && strings.TrimSpace(response.ResultText) == "" {
@@ -440,7 +443,19 @@ func buildOpenAIVideoResponse(task *model.Task) ([]byte, error) {
 	if task.Status == model.TaskStatusFailure {
 		response.Error = &relaykitdto.OpenAIVideoError{Code: "video_generation_failed", Message: task.FailReason}
 	}
-	return common.Marshal(response)
+	body, err := common.Marshal(response)
+	if err != nil {
+		return nil, err
+	}
+	if usage := publicTaskUsage(task); usage != nil {
+		var output map[string]any
+		if err := common.Unmarshal(body, &output); err != nil {
+			return nil, err
+		}
+		output["usage"] = usage
+		return common.Marshal(output)
+	}
+	return body, nil
 }
 
 func buildLegacyTaskResponse(task *model.Task, includeText bool) ([]byte, error) {
@@ -449,6 +464,9 @@ func buildLegacyTaskResponse(task *model.Task, includeText bool) ([]byte, error)
 		"task_id":  task.TaskID,
 		"status":   legacyStatus(task.Status),
 		"progress": task.Progress,
+	}
+	if usage := publicTaskUsage(task); usage != nil {
+		data["usage"] = usage
 	}
 	if task.Status == model.TaskStatusSuccess {
 		if includeText {
@@ -483,6 +501,15 @@ func buildLegacyTaskResponse(task *model.Task, includeText bool) ([]byte, error)
 		data["error"] = map[string]any{"code": "task_failed", "message": task.FailReason}
 	}
 	return common.Marshal(map[string]any{"code": "success", "data": data})
+}
+
+func publicTaskUsage(task *model.Task) map[string]any {
+	billing := task.PrivateData.BillingContext
+	if billing == nil || billing.UpstreamPricing == nil ||
+		(task.BillingStatus != model.TaskBillingStatusSettled && task.BillingStatus != model.TaskBillingStatusRefunded) {
+		return nil
+	}
+	return map[string]any{"amount": float64(task.Quota) / billing.UpstreamPricing.QuotaPerUSD, "currency": "USD"}
 }
 
 // BuildPublicVideoTaskHistory returns the dashboard-safe result URL and task

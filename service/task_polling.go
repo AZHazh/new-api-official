@@ -687,6 +687,17 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 	if taskResult == nil {
 		return fmt.Errorf("task result is empty for task %s", task.TaskID)
 	}
+	if billing := task.PrivateData.BillingContext; billing != nil && billing.UpstreamPricing != nil && taskResult.Status == string(model.TaskStatusSuccess) {
+		_, finalQuota, clamp, priceErr := billing.UpstreamPricing.Calculate(taskResult.Usage)
+		if priceErr != nil {
+			if clamp != nil {
+				logger.LogWarn(ctx, fmt.Sprintf("upstream task price saturated (task=%s): %v", task.TaskID, clamp.AuditMap()))
+			}
+			return fmt.Errorf("final task billing is not ready: %w", priceErr)
+		}
+		billing.UpstreamPricing.FinalQuota = &finalQuota
+		billing.UpstreamPricing.FinalUsage = taskResult.Usage
+	}
 
 	if hasPrivateResults {
 		logger.LogDebug(ctx, "updateVideoSingleTask private result: action=%s status=%s progress=%s", task.Action, taskResult.Status, taskResult.Progress)

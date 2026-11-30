@@ -22,7 +22,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { useDebounce } from '@/hooks/use-debounce'
+
 import {
+  estimateVideoGeneration,
   getVideoModels,
   getVideoTasks,
   submitVideoGeneration,
@@ -504,18 +507,59 @@ export function useVideoGenerationStudio(
     })
   }, [])
 
+  const quotePayload = useMemo(() => {
+    if (
+      !selectedModel?.upstreamPricing ||
+      activeModelIdRef.current !== selectedModel.id ||
+      validateGeneration(selectedModel, values, assets)
+    ) {
+      return null
+    }
+    return buildGenerationPayload(
+      selectedModel,
+      values,
+      assets,
+      group || undefined
+    )
+  }, [assets, group, selectedModel, values])
+  const debouncedQuotePayload = useDebounce(quotePayload, 600)
+  const quoteIsCurrent =
+    quotePayload !== null && quotePayload === debouncedQuotePayload
+  const estimateQuery = useQuery({
+    queryKey: ['video-generation-estimate', debouncedQuotePayload],
+    queryFn: ({ signal }) => {
+      if (!debouncedQuotePayload) {
+        throw new Error('Missing estimate request')
+      }
+      return estimateVideoGeneration(debouncedQuotePayload, signal)
+    },
+    enabled: quoteIsCurrent,
+    staleTime: 15_000,
+    gcTime: 60_000,
+    retry: false,
+    refetchOnWindowFocus: false,
+  })
+  const upstreamEstimate =
+    quoteIsCurrent && estimateQuery.data?.estimate_available
+      ? estimateQuery.data.amount
+      : undefined
+  let estimatedPrice: number | null = null
+  if (selectedModel?.upstreamPricing) {
+    if (upstreamEstimate !== undefined) {
+      estimatedPrice = upstreamEstimate * requestCount
+    }
+  } else if (selectedModel) {
+    estimatedPrice = estimateVideoPrice(
+      selectedModel,
+      requestCount,
+      Number(values.batch_size ?? 1)
+    )
+  }
+
   const generate = useCallback(() => {
     if (!selectedModel) return
-    if (
-      estimateVideoPrice(
-        selectedModel,
-        requestCount,
-        Number(values.batch_size ?? 1)
-      ) === null
-    ) {
-      toast.error(
-        t('This model cannot be generated until a price is configured.')
-      )
+    if (estimatedPrice === null) {
+      toast.error(t('Unable to estimate'))
       return
     }
     const issue = validateGeneration(selectedModel, values, assetsRef.current)
@@ -528,19 +572,19 @@ export function useVideoGenerationStudio(
       group || undefined
     )
     submitMutation.mutate({ payload, count: requestCount })
-  }, [group, requestCount, selectedModel, submitMutation, t, values])
+  }, [
+    estimatedPrice,
+    group,
+    requestCount,
+    selectedModel,
+    submitMutation,
+    t,
+    values,
+  ])
 
   const hasActiveUploads = assets.some(
     (asset) => asset.status === 'queued' || asset.status === 'uploading'
   )
-  const estimatedPrice = selectedModel
-    ? estimateVideoPrice(
-        selectedModel,
-        requestCount,
-        Number(values.batch_size ?? 1)
-      )
-    : null
-
   return {
     models,
     modelsError: modelsQuery.error,
@@ -552,7 +596,14 @@ export function useVideoGenerationStudio(
     group,
     groups: modelsQuery.data?.groups ?? [],
     changeGroup,
-    estimateIsMaximum: modelsQuery.data?.estimateIsMaximum === true,
+    estimateIsMaximum:
+      !selectedModel?.upstreamPricing &&
+      modelsQuery.data?.estimateIsMaximum === true,
+    estimatingPrice: Boolean(
+      selectedModel?.upstreamPricing &&
+      quotePayload &&
+      (!quoteIsCurrent || estimateQuery.isFetching)
+    ),
     values,
     changeField,
     assets,
@@ -562,6 +613,13 @@ export function useVideoGenerationStudio(
     requestCount,
     changeRequestCount,
     estimatedPrice,
+    estimatedPriceRange:
+      quoteIsCurrent && estimateQuery.data?.range
+        ? {
+            low: estimateQuery.data.range.low * requestCount,
+            high: estimateQuery.data.range.high * requestCount,
+          }
+        : undefined,
     validationIssue,
     generate,
     submitting: submitMutation.isPending,

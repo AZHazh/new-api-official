@@ -331,8 +331,8 @@ func ReserveTaskBilling(taskID int64, quota int, billingPreference string) (*Tas
 	return mutation, err
 }
 
-// SettleTaskBilling records successful completion. The charge remains the
-// immutable reservation; upstream cost fields never alter it.
+// SettleTaskBilling records successful completion and atomically settles any
+// difference authorized by a frozen upstream pricing contract.
 func SettleTaskBilling(taskID int64) (*TaskBillingMutation, error) {
 	if taskID <= 0 {
 		return nil, errors.New("invalid task id")
@@ -359,7 +359,61 @@ func SettleTaskBilling(taskID int64) (*TaskBillingMutation, error) {
 		if _, err := getVerifiedTaskReserveEventTx(tx, &task); err != nil {
 			return err
 		}
-		event := newTaskBillingEvent(&task, TaskBillingEventSettle, task.ReservedQuota, "task completed")
+		finalQuota := task.ReservedQuota
+		if billing := task.PrivateData.BillingContext; billing != nil && billing.UpstreamPricing != nil {
+			price := billing.UpstreamPricing
+			_, calculatedQuota, clamp, err := price.Calculate(price.FinalUsage)
+			if err != nil || clamp != nil || price.FinalQuota == nil || calculatedQuota != *price.FinalQuota {
+				return fmt.Errorf("%w: missing or invalid final upstream charge", ErrTaskBillingInvalidState)
+			}
+			finalQuota = calculatedQuota
+		}
+		delta := finalQuota - task.ReservedQuota
+		if delta != 0 {
+			var user User
+			if err := lockForUpdate(tx.Unscoped()).Where("id = ?", task.UserId).First(&user).Error; err != nil {
+				return err
+			}
+			userUpdates := map[string]any{
+				"used_quota": gorm.Expr("CASE WHEN used_quota + ? >= 0 THEN used_quota + ? ELSE 0 END", delta, delta),
+			}
+			switch task.PrivateData.BillingSource {
+			case TaskBillingSourceSubscription:
+				if err := PostConsumeUserSubscriptionDeltaTx(tx, task.PrivateData.SubscriptionId, int64(delta)); err != nil {
+					return err
+				}
+			case TaskBillingSourceWallet:
+				userUpdates["quota"] = gorm.Expr("quota - ?", delta)
+			default:
+				return fmt.Errorf("%w: unknown funding source", ErrTaskBillingInvalidState)
+			}
+			if task.PrivateData.TokenId > 0 {
+				var token Token
+				err := lockForUpdate(tx.Unscoped()).Where("id = ? AND user_id = ?", task.PrivateData.TokenId, task.UserId).First(&token).Error
+				if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+					return err
+				}
+				if err == nil && !token.UnlimitedQuota {
+					if err := tx.Unscoped().Model(&Token{}).Where("id = ?", token.Id).Updates(map[string]any{
+						"remain_quota": gorm.Expr("remain_quota - ?", delta),
+						"used_quota":   gorm.Expr("CASE WHEN used_quota + ? >= 0 THEN used_quota + ? ELSE 0 END", delta, delta),
+					}).Error; err != nil {
+						return err
+					}
+				}
+			}
+			if err := tx.Unscoped().Model(&User{}).Where("id = ?", task.UserId).Updates(userUpdates).Error; err != nil {
+				return err
+			}
+			if task.ChannelId > 0 {
+				if err := tx.Model(&Channel{}).Where("id = ?", task.ChannelId).
+					Update("used_quota", gorm.Expr("CASE WHEN used_quota + ? >= 0 THEN used_quota + ? ELSE 0 END", delta, delta)).Error; err != nil {
+					return err
+				}
+			}
+		}
+		task.Quota = finalQuota
+		event := newTaskBillingEvent(&task, TaskBillingEventSettle, finalQuota, "task completed")
 		event.Status = TaskBillingEventLogPending
 		if err := tx.Create(event).Error; err != nil {
 			return err
@@ -368,6 +422,7 @@ func SettleTaskBilling(taskID int64) (*TaskBillingMutation, error) {
 		task.NextPollAt = 0
 		task.UpdatedAt = common.GetTimestamp()
 		if err := tx.Model(&Task{}).Where("id = ?", task.ID).Updates(map[string]any{
+			"quota":          task.Quota,
 			"billing_status": task.BillingStatus,
 			"next_poll_at":   task.NextPollAt,
 			"updated_at":     task.UpdatedAt,
@@ -855,6 +910,13 @@ func EnsureTaskBillingEventLog(event *TaskBillingEvent, task *Task) error {
 		logType = LogTypeRefund
 		logQuota = event.Quota
 		content = event.Reason
+	case TaskBillingEventSettle:
+		delta := event.Quota - task.ReservedQuota
+		if delta > 0 {
+			logType, logQuota, content = LogTypeConsume, delta, "task final charge adjustment"
+		} else if delta < 0 {
+			logType, logQuota, content = LogTypeRefund, -delta, "task final charge adjustment"
+		}
 	}
 	other := map[string]interface{}{
 		"is_task":          true,
@@ -887,6 +949,14 @@ func EnsureTaskBillingEventLog(event *TaskBillingEvent, task *Task) error {
 			other["admin_info"] = map[string]interface{}{
 				"quota_saturation": context.QuotaClamp.AuditMap(),
 			}
+		}
+		if context.UpstreamPricing != nil {
+			adminInfo, _ := other["admin_info"].(map[string]interface{})
+			if adminInfo == nil {
+				adminInfo = make(map[string]interface{})
+			}
+			adminInfo["upstream_pricing"] = context.UpstreamPricing
+			other["admin_info"] = adminInfo
 		}
 	}
 	if task.Properties.UpstreamModelName != "" && task.Properties.UpstreamModelName != task.Properties.OriginModelName {

@@ -248,14 +248,19 @@ export function GenerationComposer(props: {
     studio.submitting ||
     studio.hasActiveUploads ||
     studio.estimatedPrice === null
-  const price =
-    studio.estimatedPrice === null
-      ? t('Unable to estimate')
-      : formatBillingCurrencyFromUSD(studio.estimatedPrice, {
-          digitsLarge: 4,
-          digitsSmall: 6,
-          abbreviate: false,
-        })
+  const priceRange = studio.estimatedPriceRange
+  let price = t('Unable to estimate')
+  if (studio.estimatingPrice) {
+    price = t('Estimating cost…')
+  } else if (priceRange) {
+    price = `${formatBillingCurrencyFromUSD(priceRange.low, { digitsLarge: 4, digitsSmall: 6, abbreviate: false })} – ${formatBillingCurrencyFromUSD(priceRange.high, { digitsLarge: 4, digitsSmall: 6, abbreviate: false })}`
+  } else if (studio.estimatedPrice !== null) {
+    price = formatBillingCurrencyFromUSD(studio.estimatedPrice, {
+      digitsLarge: 4,
+      digitsSmall: 6,
+      abbreviate: false,
+    })
+  }
 
   return (
     <>

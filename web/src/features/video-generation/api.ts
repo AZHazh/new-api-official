@@ -28,6 +28,45 @@ import type {
 
 type UnknownRecord = Record<string, unknown>
 
+export type VideoPriceEstimate = {
+  estimate_available: boolean
+  amount?: number
+  approximate: boolean
+  range?: { low: number; high: number }
+}
+
+export async function estimateVideoGeneration(
+  payload: VideoGenerationPayload,
+  signal?: AbortSignal
+): Promise<VideoPriceEstimate> {
+  const response = await api.post('/pg/video/generations/estimate', payload, {
+    signal,
+    skipErrorHandler: true,
+  })
+  const quote = unwrapResponse(response.data)
+  if (!isRecord(quote)) throw new Error('Invalid price estimate')
+  if (quote.estimate_available !== true) {
+    return { estimate_available: false, approximate: true }
+  }
+  if (
+    quote.currency !== 'USD' ||
+    typeof quote.amount !== 'number' ||
+    !Number.isFinite(quote.amount) ||
+    quote.amount < 0
+  ) {
+    throw new Error('Invalid price estimate')
+  }
+  const range = isRecord(quote.range) ? quote.range : undefined
+  return {
+    estimate_available: true,
+    amount: quote.amount,
+    approximate: quote.approximate === true,
+    ...(range && typeof range.low === 'number' && typeof range.high === 'number'
+      ? { range: { low: range.low, high: range.high } }
+      : {}),
+  }
+}
+
 function isRecord(value: unknown): value is UnknownRecord {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }

@@ -15,13 +15,17 @@ import (
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay/channel/task/seedance"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+	"github.com/QuantumNous/new-api/relay/helper"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 )
 
 type videoGenerationModel struct {
+	UpstreamPricing   bool                            `json:"upstream_pricing"`
 	ID                string                          `json:"id"`
 	Name              string                          `json:"name"`
 	Family            string                          `json:"family"`
@@ -191,6 +195,10 @@ func buildVideoGenerationCatalog(user *model.UserBase, requestedGroup string, gr
 			price, priceAvailable = ratio_setting.GetDefaultModelPriceMap()[publicModel]
 		}
 		priceAvailable = priceAvailable && price > 0 && groupRatio > 0 && !math.IsNaN(price) && !math.IsInf(price, 0)
+		upstreamPricing := seedance.IsMiniMaxModel(candidate.capability.Name)
+		if upstreamPricing {
+			priceAvailable = false
+		}
 		var pricePointer, estimatedPointer *float64
 		if priceAvailable {
 			priceCopy := price
@@ -208,6 +216,7 @@ func buildVideoGenerationCatalog(user *model.UserBase, requestedGroup string, gr
 			tags = append(tags, "global")
 		}
 		models = append(models, videoGenerationModel{
+			UpstreamPricing:   upstreamPricing,
 			ID:                publicModel,
 			Name:              publicModel,
 			Family:            candidate.capability.Family,
@@ -325,6 +334,14 @@ func normalizeDashboardVideoGenerationRequest(body []byte, modelMapping string) 
 // Seedance task relay. It removes the dashboard-only group selector before
 // validation and creates an in-memory token context without exposing an API key.
 func SubmitVideoGeneration(c *gin.Context) {
+	handleSessionVideoGeneration(c, false)
+}
+
+func EstimateSessionVideoGeneration(c *gin.Context) {
+	handleSessionVideoGeneration(c, true)
+}
+
+func handleSessionVideoGeneration(c *gin.Context, estimate bool) {
 	identity, ok := requireBrowserSession(c)
 	if !ok {
 		return
@@ -376,5 +393,42 @@ func SubmitVideoGeneration(c *gin.Context) {
 		c.Request.URL.Path = "/v1/videos"
 		c.Set("relay_mode", relayconstant.RelayModeVideoSubmit)
 	}
-	RelayTask(c)
+	if estimate {
+		EstimateVideoGeneration(c)
+	} else {
+		RelayTask(c)
+	}
+}
+
+// EstimateVideoGeneration performs validation and channel model mapping without
+// creating a task or touching balances. Client-supplied prices are never used.
+func EstimateVideoGeneration(c *gin.Context) {
+	if common.GetContextKeyInt(c, constant.ContextKeyChannelType) != constant.ChannelTypeSeedance {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "price estimates require a Seedance MiniMax channel"})
+		return
+	}
+	info, err := relaycommon.GenRelayInfo(c, types.RelayFormatTask, nil, nil)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	info.InitChannelMeta(c)
+	adaptor := &seedance.TaskAdaptor{}
+	adaptor.Init(info)
+	if taskErr := adaptor.ValidateRequestAndSetAction(c, info); taskErr != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": taskErr.Message})
+		return
+	}
+	info.UpstreamModelName = info.OriginModelName
+	if err = helper.ModelMappedHelper(c, info, nil); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": err.Error()})
+		return
+	}
+	groupRatio := helper.HandleGroupRatio(c, info)
+	quote, err := adaptor.EstimatePrice(c, info, groupRatio.GroupRatio)
+	if err != nil {
+		c.JSON(http.StatusBadGateway, gin.H{"success": false, "message": err.Error()})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": quote})
 }
