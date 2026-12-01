@@ -37,6 +37,20 @@ func TestMiniMaxCatalogUsesUpstreamPricingForMappedAlias(t *testing.T) {
 	assert.Equal(t, "images", catalog.Models[0].Capabilities.Media[0].Field)
 }
 
+func TestComfyUIConfiguredInChannelAppearsInVideoCatalog(t *testing.T) {
+	db := setupVideoGenerationCatalogTest(t)
+	const modelName = "minimax-h3-comfyui-max"
+	require.NoError(t, db.Create(&model.Channel{Id: 7302, Type: constant.ChannelTypeSeedance, Key: "key", Status: common.ChannelStatusEnabled, Models: modelName, Group: "default"}).Error)
+	require.NoError(t, db.Create(&model.Ability{Group: "default", Model: modelName, ChannelId: 7302, Enabled: true}).Error)
+	catalog, err := buildVideoGenerationCatalog(&model.UserBase{Id: 81, Group: "default"}, "default", []string{"default"})
+	require.NoError(t, err)
+	require.Len(t, catalog.Models, 1)
+	assert.Equal(t, modelName, catalog.Models[0].ID)
+	assert.True(t, catalog.Models[0].UpstreamPricing)
+	assert.False(t, catalog.Models[0].PriceAvailable)
+	assert.Equal(t, []string{"480p", "608p", "768p", "896p", "1088p", "1280p", "1440p"}, catalog.Models[0].Capabilities.Resolutions)
+}
+
 func TestMiniMaxEstimateEndpointMapsModelAndDoesNotCreateTask(t *testing.T) {
 	db := setupVideoGenerationCatalogTest(t)
 	require.NoError(t, db.AutoMigrate(&model.Task{}, &model.User{}))
@@ -72,7 +86,7 @@ func TestMiniMaxEstimateEndpointMapsModelAndDoesNotCreateTask(t *testing.T) {
 	}
 	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &result))
 	require.NotNil(t, result.Data.Amount)
-	assert.InDelta(t, 1.5, *result.Data.Amount, 1e-12)
+	assert.InDelta(t, 10.5, *result.Data.Amount, 1e-12)
 	var count int64
 	require.NoError(t, db.Model(&model.Task{}).Count(&count).Error)
 	assert.Zero(t, count)

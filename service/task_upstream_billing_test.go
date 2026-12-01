@@ -139,3 +139,102 @@ func TestUpstreamTaskSettlementRequiresVerifiedFinalUsage(t *testing.T) {
 	assert.Equal(t, 2000, used)
 	assert.Zero(t, countTaskBillingEvents(t, task.ID, model.TaskBillingEventSettle))
 }
+
+func TestVideoExchangeRateAdjustmentReservesSettlesAndRefundsConsistently(t *testing.T) {
+	for _, source := range []string{"wallet_only", "subscription_only"} {
+		for _, test := range []struct {
+			name        string
+			finalAmount float64
+			finalQuota  int
+			failed      bool
+		}{
+			{name: "settlement refunds the difference", finalAmount: 3.5, finalQuota: 3500},
+			{name: "settlement collects the difference", finalAmount: 10.5, finalQuota: 10500},
+			{name: "failure refunds the full adjusted reservation", failed: true},
+		} {
+			t.Run(source+"/"+test.name, func(t *testing.T) {
+				truncate(t)
+				ctx := context.Background()
+				const userID, tokenID, channelID = 261, 261, 261
+				seedUser(t, userID, 20000)
+				seedToken(t, tokenID, userID, "video-fx-token", 20000)
+				seedChannel(t, channelID)
+				if source == "subscription_only" {
+					require.NoError(t, model.DB.Create(&model.SubscriptionPlan{Id: 261, Title: "video exchange rate", DurationUnit: model.SubscriptionDurationMonth, DurationValue: 1, QuotaResetPeriod: model.SubscriptionResetNever}).Error)
+					require.NoError(t, model.DB.Create(&model.UserSubscription{Id: 261, UserId: userID, PlanId: 261, AmountTotal: 20000, Status: "active", StartTime: time.Now().Add(-time.Hour).Unix(), EndTime: time.Now().Add(time.Hour).Unix()}).Error)
+				}
+				price := &relaycommon.TaskPriceSnapshot{USDToCNY: 7, QuotaPerUSD: 1000, ApplyExchangeRate: true, GroupRatio: 1, Seconds: 5}
+				upstreamEstimate := 7.0
+				_, reservedQuota, clamp, err := price.Calculate(&relaycommon.TaskUsage{Amount: &upstreamEstimate, Currency: "CNY"})
+				require.NoError(t, err)
+				require.Nil(t, clamp)
+				require.Equal(t, 7000, reservedQuota)
+				task := makeDurableTask(userID, channelID, tokenID)
+				task.Platform = constant.TaskPlatformSeedance
+				task.PrivateData.BillingContext.UpstreamPricing = price
+				require.NoError(t, task.Insert())
+				_, err = ReserveTaskQuotaDurably(ctx, task.ID, reservedQuota, source)
+				require.NoError(t, err)
+				assert.Equal(t, 13000, getTokenRemainQuota(t, tokenID))
+				_, _, err = AcceptTaskSubmissionDurably(task.ID, "video-fx-result", model.TaskStatusQueued, nil)
+				require.NoError(t, err)
+				if test.failed {
+					_, err = MarkTaskRefundPendingDurably(task.ID, model.TaskStatusQueued, model.TaskStatusFailure, "generation failed")
+					require.NoError(t, err)
+					_, err = RefundTaskQuotaDurably(ctx, task.ID, "generation failed")
+					require.NoError(t, err)
+					again, refundErr := RefundTaskQuotaDurably(ctx, task.ID, "generation failed")
+					require.NoError(t, refundErr)
+					assert.False(t, again.Applied)
+					assert.Zero(t, again.Task.Quota)
+				} else {
+					queued := getDurableTask(t, task.ID)
+					adaptor := &upstreamUsagePollingAdaptor{
+						taskPollingFetchAdaptor: &taskPollingFetchAdaptor{},
+						usage:                   &relaycommon.TaskUsage{Amount: &test.finalAmount, Currency: "CNY"},
+					}
+					var channel model.Channel
+					require.NoError(t, model.DB.First(&channel, channelID).Error)
+					tasks := map[string]*model.Task{pollingTaskKey(task.Platform, channelID, "video-fx-result"): queued}
+					require.NoError(t, updateVideoSingleTask(ctx, adaptor, &channel, task.Platform, "video-fx-result", tasks))
+					again, settleErr := SettleTaskQuotaDurably(ctx, task.ID)
+					require.NoError(t, settleErr)
+					assert.False(t, again.Applied)
+					assert.Equal(t, test.finalQuota, again.Task.Quota)
+				}
+				quota, used, requests := getUserBillingStats(t, userID)
+				if source == "wallet_only" {
+					assert.Equal(t, 20000-test.finalQuota, quota)
+				} else {
+					assert.Equal(t, 20000, quota)
+					assert.Equal(t, int64(test.finalQuota), getSubscriptionUsed(t, 261))
+				}
+				assert.Equal(t, test.finalQuota, used)
+				assert.Equal(t, 1, requests)
+				assert.Equal(t, 20000-test.finalQuota, getTokenRemainQuota(t, tokenID))
+				assert.Equal(t, test.finalQuota, getTokenUsedQuota(t, tokenID))
+				assert.Equal(t, int64(test.finalQuota), getChannelUsedQuota(t, channelID))
+			})
+		}
+	}
+}
+
+func TestVideoExchangeRateAdjustmentRejectsInsufficientPreconsumeQuota(t *testing.T) {
+	truncate(t)
+	seedUser(t, 262, 2000)
+	seedChannel(t, 262)
+	price := &relaycommon.TaskPriceSnapshot{USDToCNY: 7, QuotaPerUSD: 1000, ApplyExchangeRate: true, GroupRatio: 1, Seconds: 5}
+	upstreamEstimate := 7.0
+	_, reservedQuota, clamp, err := price.Calculate(&relaycommon.TaskUsage{Amount: &upstreamEstimate, Currency: "CNY"})
+	require.NoError(t, err)
+	require.Nil(t, clamp)
+	task := makeDurableTask(262, 262, 0)
+	task.PrivateData.BillingContext.UpstreamPricing = price
+	require.NoError(t, task.Insert())
+	_, err = ReserveTaskQuotaDurably(context.Background(), task.ID, reservedQuota, "wallet_only")
+	require.ErrorIs(t, err, model.ErrTaskBillingInsufficientUserQuota)
+	quota, used, requests := getUserBillingStats(t, 262)
+	assert.Equal(t, 2000, quota)
+	assert.Zero(t, used)
+	assert.Zero(t, requests)
+}

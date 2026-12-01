@@ -48,6 +48,14 @@ func (a *TaskAdaptor) Init(info *relaycommon.RelayInfo) {
 	a.baseURL = strings.TrimRight(info.ChannelBaseUrl, "/")
 }
 
+func routedModelCapability(info *relaycommon.RelayInfo) (ModelCapability, bool) {
+	modelName := info.OriginModelName
+	if info.ChannelMeta != nil {
+		modelName = firstNonEmpty(info.UpstreamModelName, modelName)
+	}
+	return CapabilityForModel(modelName)
+}
+
 func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycommon.RelayInfo) *taskdto.TaskError {
 	return validateAndStoreRequest(c, info)
 }
@@ -62,6 +70,10 @@ func (a *TaskAdaptor) BuildRequestURL(info *relaycommon.RelayInfo) (string, erro
 	case ActionMidjourneyVideo:
 		return a.baseURL + "/v1/midjourney/generations/video", nil
 	case ActionVideo:
+		capability, ok := routedModelCapability(info)
+		if ok && capability.Protocol == ProtocolLegacyVideo {
+			return a.baseURL + "/v1/video/generations", nil
+		}
 		return a.baseURL + "/v1/videos", nil
 	default:
 		return "", fmt.Errorf("unsupported Seedance task action %q", info.Action)
@@ -265,13 +277,27 @@ func (a *TaskAdaptor) DoResponse(_ *gin.Context, response *http.Response, info *
 	}
 
 	var upstreamTaskID string
+	protocol := protocolForAction(info.Action)
 	switch info.Action {
 	case ActionVideo:
-		var task videoTaskResponse
-		if err := common.Unmarshal(body, &task); err != nil {
-			return "", nil, service.TaskErrorWrapper(err, "invalid_upstream_response", http.StatusBadGateway)
+		capability, ok := routedModelCapability(info)
+		if ok && capability.Protocol == ProtocolLegacyVideo {
+			var task legacyVideoTaskResponse
+			if err := common.Unmarshal(body, &task); err != nil {
+				return "", nil, service.TaskErrorWrapper(err, "invalid_upstream_response", http.StatusBadGateway)
+			}
+			if task.Data != nil {
+				task = *task.Data
+			}
+			upstreamTaskID = task.upstreamTaskID()
+			protocol = ProtocolLegacyVideo
+		} else {
+			var task videoTaskResponse
+			if err := common.Unmarshal(body, &task); err != nil {
+				return "", nil, service.TaskErrorWrapper(err, "invalid_upstream_response", http.StatusBadGateway)
+			}
+			upstreamTaskID = firstNonEmpty(task.ID, task.TaskID)
 		}
-		upstreamTaskID = firstNonEmpty(task.ID, task.TaskID)
 	case ActionContextIR:
 		var task contextIRTaskResponse
 		if err := common.Unmarshal(body, &task); err != nil {
@@ -299,7 +325,6 @@ func (a *TaskAdaptor) DoResponse(_ *gin.Context, response *http.Response, info *
 		return "", nil, service.TaskErrorWrapper(fmt.Errorf("Seedance response did not contain a task ID"), "invalid_upstream_response", http.StatusBadGateway)
 	}
 
-	protocol := protocolForAction(info.Action)
 	videoCount := 0
 	if protocol == ProtocolMidjourneyVideo {
 		videoCount = 1
@@ -334,6 +359,10 @@ func (a *TaskAdaptor) FetchTask(baseURL, key string, body map[string]any, proxy 
 	case ActionMidjourneyVideo:
 		path = "/v1/midjourney/tasks/"
 	case ActionVideo:
+		modelName, _ := body["model"].(string)
+		if capability, ok := CapabilityForModel(modelName); ok && capability.Protocol == ProtocolLegacyVideo {
+			path = "/v1/video/generations/"
+		}
 	default:
 		return nil, fmt.Errorf("unsupported Seedance polling action %q", action)
 	}
@@ -426,7 +455,7 @@ func protocolForAction(action string) Protocol {
 }
 
 func initialStatusForProtocol(protocol Protocol) string {
-	if protocol == ProtocolMidjourneyVideo || protocol == ProtocolContextIR {
+	if protocol == ProtocolMidjourneyVideo || protocol == ProtocolContextIR || protocol == ProtocolLegacyVideo {
 		return "SUBMITTED"
 	}
 	return "queued"

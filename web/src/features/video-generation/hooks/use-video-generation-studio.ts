@@ -38,6 +38,7 @@ import {
   VIDEO_MODELS_QUERY_KEY,
   VIDEO_TASKS_QUERY_KEY,
 } from '../constants'
+import { getVideoGenerationErrorMessage } from '../lib/video-errors'
 import {
   buildGenerationPayload,
   buildInitialValues,
@@ -129,17 +130,6 @@ type SubmissionBatch = {
 type SubmissionBatchResult = {
   submitted: number
   failed: number
-}
-
-function errorMessage(error: unknown): string | undefined {
-  if (error instanceof Error && error.message.trim()) return error.message
-  if (!error || typeof error !== 'object') return undefined
-  const response = 'response' in error ? error.response : undefined
-  if (!response || typeof response !== 'object') return undefined
-  const data = 'data' in response ? response.data : undefined
-  if (!data || typeof data !== 'object') return undefined
-  const message = 'message' in data ? data.message : undefined
-  return typeof message === 'string' && message.trim() ? message : undefined
 }
 
 export function useVideoGenerationStudio(
@@ -303,7 +293,10 @@ export function useVideoGenerationStudio(
       )
     },
     onError: (error: unknown) => {
-      toast.error(errorMessage(error) ?? t('Failed to submit video generation'))
+      toast.error(
+        getVideoGenerationErrorMessage(error) ??
+          t('Failed to submit video generation')
+      )
     },
     onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: VIDEO_TASKS_QUERY_KEY })
@@ -343,7 +336,8 @@ export function useVideoGenerationStudio(
         )
       } catch (error) {
         if (controller.signal.aborted) return
-        const message = errorMessage(error) ?? t('Upload failed')
+        const message =
+          getVideoGenerationErrorMessage(error) ?? t('Upload failed')
         updateAssets((current) =>
           current.map((item) =>
             item.id === asset.id
@@ -351,7 +345,12 @@ export function useVideoGenerationStudio(
               : item
           )
         )
-        toast.error(t('Upload failed for {{name}}', { name: asset.file.name }))
+        toast.error(
+          t('Upload failed for {{name}}', { name: asset.file.name }),
+          {
+            description: message,
+          }
+        )
       } finally {
         uploadControllersRef.current.delete(asset.id)
       }
@@ -361,10 +360,19 @@ export function useVideoGenerationStudio(
 
   const addFiles = useCallback(
     (requirement: VideoMediaRequirement, files: File[]) => {
-      const currentCount = assetsRef.current.filter(
+      const requirementAssets = assetsRef.current.filter(
         (asset) => asset.requirementId === requirement.id
-      ).length
-      const selection = validateAssetSelection(files, currentCount, requirement)
+      )
+      const currentSizeBytes = requirementAssets.reduce(
+        (total, asset) => total + asset.file.size,
+        0
+      )
+      const selection = validateAssetSelection(
+        files,
+        requirementAssets.length,
+        requirement,
+        currentSizeBytes
+      )
       for (const failure of selection.rejected) {
         if (failure.code === 'unsupported_type') {
           toast.error(
@@ -507,11 +515,18 @@ export function useVideoGenerationStudio(
     })
   }, [])
 
+  const estimateValidationIssue = useMemo(
+    () =>
+      selectedModel?.upstreamPricing
+        ? validateGeneration(selectedModel, values, assets)
+        : null,
+    [assets, selectedModel, values]
+  )
   const quotePayload = useMemo(() => {
     if (
       !selectedModel?.upstreamPricing ||
       activeModelIdRef.current !== selectedModel.id ||
-      validateGeneration(selectedModel, values, assets)
+      estimateValidationIssue
     ) {
       return null
     }
@@ -521,7 +536,7 @@ export function useVideoGenerationStudio(
       assets,
       group || undefined
     )
-  }, [assets, group, selectedModel, values])
+  }, [assets, estimateValidationIssue, group, selectedModel, values])
   const debouncedQuotePayload = useDebounce(quotePayload, 600)
   const quoteIsCurrent =
     quotePayload !== null && quotePayload === debouncedQuotePayload
@@ -543,6 +558,22 @@ export function useVideoGenerationStudio(
     quoteIsCurrent && estimateQuery.data?.estimate_available
       ? estimateQuery.data.amount
       : undefined
+  let estimateError: string | undefined
+  if (
+    quoteIsCurrent &&
+    !estimateQuery.isFetching &&
+    upstreamEstimate === undefined
+  ) {
+    if (estimateQuery.error) {
+      estimateError =
+        getVideoGenerationErrorMessage(estimateQuery.error) ??
+        t('Unable to estimate')
+    } else if (estimateQuery.data?.estimate_available === false) {
+      estimateError = t(
+        'The provider cannot estimate this request. Try another model or different settings.'
+      )
+    }
+  }
   let estimatedPrice: number | null = null
   if (selectedModel?.upstreamPricing) {
     if (upstreamEstimate !== undefined) {
@@ -613,6 +644,8 @@ export function useVideoGenerationStudio(
     requestCount,
     changeRequestCount,
     estimatedPrice,
+    estimateError,
+    estimateValidationIssue,
     estimatedPriceRange:
       quoteIsCurrent && estimateQuery.data?.range
         ? {

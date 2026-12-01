@@ -55,6 +55,7 @@ export type VideoMediaRequirement = {
   min: number
   max: number
   maxSizeBytes: number
+  maxTotalSizeBytes?: number
   accept: string
 }
 
@@ -78,6 +79,7 @@ export type VideoGenerationModel = {
   media: VideoMediaRequirement[]
   priceUsd?: number
   upstreamPricing?: boolean
+  referenceStyle?: 'picture'
   groupRatios: Record<string, number>
   groups: string[]
   defaultGroup?: string

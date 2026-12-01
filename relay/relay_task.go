@@ -287,7 +287,7 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		if upstreamQuote != nil {
 			durableTask.PrivateData.BillingContext.UpstreamPricing = upstreamQuote.Snapshot
 			durableTask.PrivateData.BillingContext.QuoteBasis = "upstream_" + upstreamQuote.Basis
-			durableTask.PrivateData.BillingContext.PriceVersion = "minimax-upstream-v1"
+			durableTask.PrivateData.BillingContext.PriceVersion = "minimax-upstream-v2"
 		}
 		durableTask.SetData(map[string]any{
 			"model":  info.OriginModelName,

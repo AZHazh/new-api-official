@@ -46,6 +46,11 @@ func (a *TaskAdaptor) ParseTaskResultDetails(responseBody []byte, publicTaskID s
 	if err := pollingEnvelopeError(shape); err != nil {
 		return nil, err
 	}
+	if data, ok := shape["data"].(map[string]any); ok {
+		if _, legacyVideo := data["result_url"]; legacyVideo {
+			return parseLegacyVideoResult(responseBody, publicTaskID)
+		}
+	}
 	if looksLikeContextIR(shape) {
 		return parseContextIRResult(responseBody)
 	}
@@ -84,6 +89,9 @@ func (a *TaskAdaptor) ParseTaskResultDetailsForAction(responseBody []byte, publi
 	}
 	switch action {
 	case ActionVideo:
+		if _, nested := shape["data"].(map[string]any); nested {
+			return parseLegacyVideoResult(responseBody, publicTaskID)
+		}
 		return parseVideoResult(responseBody, publicTaskID)
 	case ActionContextIR:
 		return parseContextIRResult(responseBody)
@@ -108,11 +116,65 @@ func (a *TaskAdaptor) ParseTaskResultForTask(responseBody []byte, task *model.Ta
 	if task == nil {
 		return nil, nil, nil, nil, nil, fmt.Errorf("task is nil")
 	}
-	details, err := a.ParseTaskResultDetailsForAction(responseBody, task.TaskID, task.Action)
+	var details *TaskResultDetails
+	capability, ok := CapabilityForModel(firstNonEmpty(task.Properties.UpstreamModelName, task.Properties.OriginModelName))
+	if ok && capability.Protocol == ProtocolLegacyVideo {
+		details, err = parseLegacyVideoResult(responseBody, task.TaskID)
+	} else {
+		details, err = a.ParseTaskResultDetailsForAction(responseBody, task.TaskID, task.Action)
+	}
 	if err != nil {
 		return nil, nil, nil, nil, nil, err
 	}
 	return details.Info, details.SafeData, details.ResultURLs, details.ResultAssets, details.Artifacts, nil
+}
+
+func parseLegacyVideoResult(responseBody []byte, publicTaskID string) (*TaskResultDetails, error) {
+	var response legacyVideoTaskResponse
+	if err := common.Unmarshal(responseBody, &response); err != nil {
+		return nil, fmt.Errorf("unmarshal legacy video result: %w", err)
+	}
+	if response.Data != nil {
+		if response.Data.Usage == nil {
+			response.Data.Usage = response.Usage
+		}
+		response = *response.Data
+	}
+	info := &relaycommon.TaskInfo{TaskID: response.upstreamTaskID(), Usage: response.Usage}
+	setMappedStatus(info, response.Status, response.Error)
+	var progress int
+	if len(response.Progress) > 0 && common.Unmarshal(response.Progress, &progress) != nil {
+		var text string
+		if common.Unmarshal(response.Progress, &text) == nil {
+			progress, _ = strconv.Atoi(strings.TrimSuffix(text, "%"))
+		}
+	}
+	setProgress(info, progress)
+	details := &TaskResultDetails{Info: info}
+	stored := StoredTaskData{Protocol: ProtocolLegacyVideo, Status: publicStatus(info.Status), Progress: progress}
+	if info.Status == string(model.TaskStatusSuccess) {
+		if err := validateMediaURL(response.ResultURL); err != nil {
+			return nil, fmt.Errorf("invalid legacy video result URL: %w", err)
+		}
+		info.Url = response.ResultURL
+		details.ResultURLs = []string{response.ResultURL}
+		stored.VideoCount = 1
+		if publicTaskID != "" {
+			stored.VideoURLs = []string{taskcommon.BuildProxyURL(publicTaskID)}
+		}
+	}
+	if info.Status == string(model.TaskStatusFailure) {
+		if response.FailReason != "" {
+			info.Reason = safeUpstreamMessage(response.FailReason)
+		}
+		stored.Error = &publicTaskError{Code: "video_generation_failed", Message: info.Reason}
+	}
+	data, err := common.Marshal(stored)
+	if err != nil {
+		return nil, err
+	}
+	details.SafeData = data
+	return details, nil
 }
 
 func parseVideoResult(responseBody []byte, publicTaskID string) (*TaskResultDetails, error) {

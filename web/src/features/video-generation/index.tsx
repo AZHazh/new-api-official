@@ -94,7 +94,10 @@ export function VideoGeneration(props: VideoGenerationProps) {
     initialModelName: props.initialModelName,
     onModelChange: props.onModelChange,
   })
-  const issueMessage = validationMessage(studio.validationIssue, t)
+  const issueMessage = validationMessage(
+    studio.validationIssue ?? studio.estimateValidationIssue,
+    t
+  )
 
   const reuseTask = useCallback(
     (task: VideoTask) => {

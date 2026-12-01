@@ -10,7 +10,7 @@ func IsMiniMaxModel(modelName string) bool {
 		return false
 	}
 	switch capability.Family {
-	case "minimax-h3-ow", "hailuo-h3", "hailuo-2.3", "minimax-h3-context-ir":
+	case "minimax-h3-ow", "hailuo-h3", "hailuo-2.3", "minimax-h3-context-ir", "minimax-h3-comfyui":
 		return true
 	default:
 		return false

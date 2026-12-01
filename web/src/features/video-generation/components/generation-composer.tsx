@@ -178,8 +178,8 @@ export function GenerationComposer(props: {
   const studio = props.studio
   const model = studio.selectedModel
   const assetReferences = useMemo(
-    () => buildVideoAssetReferences(studio.assets),
-    [studio.assets]
+    () => buildVideoAssetReferences(studio.assets, model?.referenceStyle),
+    [studio.assets, model?.referenceStyle]
   )
 
   const insertIntoPrompt = useCallback(
@@ -494,9 +494,9 @@ export function GenerationComposer(props: {
                 )}
                 {studio.submitting ? t('Submitting...') : t('Generate video')}
               </Button>
-              {props.validationMessage && (
+              {(props.validationMessage || studio.estimateError) && (
                 <p className='text-destructive w-full text-xs' role='alert'>
-                  {props.validationMessage}
+                  {props.validationMessage || studio.estimateError}
                 </p>
               )}
             </div>

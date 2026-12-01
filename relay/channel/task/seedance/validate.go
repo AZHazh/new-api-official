@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -28,6 +29,8 @@ const (
 )
 
 var videoRequestFields = stringSet("model", "prompt", "image", "images", "seconds", "duration", "metadata")
+
+var comfyUIReferencePattern = regexp.MustCompile(`<(Picture|Audio)\s+(-?[0-9]+)>`)
 
 var videoMetadataFields = stringSet(
 	"resolution", "ratio", "seed", "generate_audio", "return_last_frame", "duration", "content",
@@ -347,6 +350,19 @@ func validateMultiMedia(req *VideoRequest, capability ModelCapability, images, v
 		return nil
 	}
 	switch capability.Family {
+	case "minimax-h3-comfyui":
+		if images > 9 || videos != 0 || audio > 3 {
+			return fmt.Errorf("model %s allows at most 9 images and 3 audio files, without video references", capability.Name)
+		}
+		for _, reference := range comfyUIReferencePattern.FindAllStringSubmatch(prompt, -1) {
+			if reference[1] == "Audio" {
+				return fmt.Errorf("model %s does not accept Audio reference tags; describe the audio in words", capability.Name)
+			}
+			index, err := strconv.Atoi(reference[2])
+			if err != nil || index < 1 || index > images {
+				return fmt.Errorf("Picture reference must identify one of the %d supplied images", images)
+			}
+		}
 	case "minimax-h3-ow":
 		maxVideos := 3
 		if capability.Name == "minimax-h3-ow-r2v-fast" {
@@ -531,6 +547,8 @@ func validateMetadataForCapability(req *VideoRequest, capability ModelCapability
 		} else {
 			allowed = mergeSets(allowed, stringSet("content", "video_url", "video_urls", "audio_url", "audio_urls"))
 		}
+	case "minimax-h3-comfyui":
+		allowed = mergeSets(allowed, stringSet("audio_urls"))
 	case "minimax-h3-context-ir":
 		if capability.Kind == TaskKindContextMulti {
 			allowed = mergeSets(allowed, stringSet("content", "video_url", "video_urls", "audio_url", "audio_urls"))

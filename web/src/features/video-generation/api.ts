@@ -150,7 +150,10 @@ export async function getVideoModels(
       groups: catalogGroup ? [catalogGroup] : model.groups,
       media: model.media.map((requirement) => ({
         ...requirement,
-        maxSizeBytes: maxUploadBytes ?? requirement.maxSizeBytes,
+        maxSizeBytes: Math.min(
+          maxUploadBytes ?? requirement.maxSizeBytes,
+          requirement.maxSizeBytes
+        ),
       })),
     }))
   const responseGroups = stringArray(record.groups)
@@ -170,8 +173,47 @@ export async function uploadVideoAsset(
   onProgress: (progress: number) => void,
   signal?: AbortSignal
 ): Promise<string> {
+  let uploadFile: Blob = file
+  let uploadFilename = file.name
+  // Downloads may carry the wrong image suffix or MIME. Match both to the
+  // supported file signature before the server validates the multipart part.
+  if (/\.(jpe?g|png|webp)$/i.test(file.name)) {
+    const header = new Uint8Array(await file.slice(0, 16).arrayBuffer())
+    let imageType:
+      | { mime: string; extension: string; suffix: RegExp }
+      | undefined
+    if (header[0] === 0xff && header[1] === 0xd8 && header[2] === 0xff) {
+      imageType = { mime: 'image/jpeg', extension: '.jpg', suffix: /\.jpe?g$/i }
+    } else if (
+      header[0] === 0x89 &&
+      header[1] === 0x50 &&
+      header[2] === 0x4e &&
+      header[3] === 0x47 &&
+      header[4] === 0x0d &&
+      header[5] === 0x0a &&
+      header[6] === 0x1a &&
+      header[7] === 0x0a
+    ) {
+      imageType = { mime: 'image/png', extension: '.png', suffix: /\.png$/i }
+    } else if (
+      header.length >= 16 &&
+      String.fromCharCode(...header.slice(0, 4)) === 'RIFF' &&
+      String.fromCharCode(...header.slice(8, 12)) === 'WEBP' &&
+      ['VP8 ', 'VP8L', 'VP8X'].includes(
+        String.fromCharCode(...header.slice(12, 16))
+      )
+    ) {
+      imageType = { mime: 'image/webp', extension: '.webp', suffix: /\.webp$/i }
+    }
+    if (imageType) {
+      uploadFilename = imageType.suffix.test(file.name)
+        ? file.name
+        : file.name.replace(/\.[^.]+$/, imageType.extension)
+      uploadFile = file.slice(0, file.size, imageType.mime)
+    }
+  }
   const body = new FormData()
-  body.append('file', file, file.name)
+  body.append('file', uploadFile, uploadFilename)
   const response = await api.post('/pg/files/upload', body, {
     params: group ? { group } : undefined,
     signal,

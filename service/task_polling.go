@@ -609,11 +609,18 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 		privateData.ChannelKeyFingerprint != fmt.Sprintf("%x", common.Sha256Raw([]byte(key))) {
 		return fmt.Errorf("channel credential changed while task %s is unfinished", task.TaskID)
 	}
-	resp, err := adaptor.FetchTask(baseURL, key, map[string]any{
+	fetchRequest := map[string]any{
 		"task_id": task.GetUpstreamTaskID(),
 		"action":  task.Action,
 		"context": ctx,
-	}, proxy)
+	}
+	if task.Platform == constant.TaskPlatformSeedance {
+		fetchRequest["model"] = task.Properties.UpstreamModelName
+		if task.Properties.UpstreamModelName == "" {
+			fetchRequest["model"] = task.Properties.OriginModelName
+		}
+	}
+	resp, err := adaptor.FetchTask(baseURL, key, fetchRequest, proxy)
 	if err != nil {
 		return fmt.Errorf("fetchTask failed for task %s: %s", task.TaskID, common.MaskSensitiveInfo(err.Error()))
 	}

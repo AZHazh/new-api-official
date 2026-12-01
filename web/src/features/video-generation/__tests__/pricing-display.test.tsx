@@ -118,6 +118,8 @@ async function renderPricing(
     requestCount: 1,
     changeRequestCount: () => {},
     estimatedPrice: null,
+    estimateError: undefined,
+    estimateValidationIssue: null,
     estimatedPriceRange: undefined,
     validationIssue: null,
     generate: () => {},
@@ -196,4 +198,44 @@ test('an approximate quote shows its range and enables generation', async () => 
 
   assert.ok(container.textContent?.includes(expectedRange))
   assert.equal(generateButton(container).disabled, false)
+})
+
+test('an unavailable estimate explains the reason and keeps generation disabled', async () => {
+  const message =
+    'The provider cannot estimate this request. Try another model or different settings.'
+  const container = await renderPricing({ estimateError: message })
+
+  assert.equal(generateButton(container).disabled, true)
+  assert.equal(container.querySelector('[role="alert"]')?.textContent, message)
+})
+
+test('failed reference uploads display the server reason on the asset card', async () => {
+  const message = 'The upload service is temporarily unavailable.'
+  const model = normalizeVideoModel({
+    id: 'hailuo-h3-global-multi',
+    upstream_pricing: true,
+    capabilities: {
+      media: [{ type: 'image', field: 'images', min_items: 0, max_items: 9 }],
+    },
+  })
+  assert.ok(model)
+  const requirement = model.media[0]
+  assert.ok(requirement)
+  const container = await renderPricing({
+    selectedModel: model,
+    assets: [
+      {
+        id: 'failed-reference',
+        kind: 'image',
+        requirementId: requirement.id,
+        file: new File(['image'], 'reference.jpg', { type: 'image/jpeg' }),
+        previewUrl: 'blob:reference',
+        status: 'failed',
+        progress: 0,
+        error: message,
+      },
+    ],
+  })
+
+  assert.equal(container.querySelector('p[title]')?.textContent, message)
 })

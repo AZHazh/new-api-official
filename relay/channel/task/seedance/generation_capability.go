@@ -17,11 +17,14 @@ type GenerationPromptCapability struct {
 // GenerationMediaCapability tells the dashboard both which media may be
 // uploaded and where the resulting URL belongs in the provider request.
 type GenerationMediaCapability struct {
-	Type     string `json:"type"`
-	Field    string `json:"field"`
-	Role     string `json:"role,omitempty"`
-	MinItems int    `json:"min_items"`
-	MaxItems int    `json:"max_items"`
+	Type              string `json:"type"`
+	Field             string `json:"field"`
+	Role              string `json:"role,omitempty"`
+	MinItems          int    `json:"min_items"`
+	MaxItems          int    `json:"max_items"`
+	Accept            string `json:"accept,omitempty"`
+	MaxSizeBytes      int64  `json:"max_size_bytes,omitempty"`
+	MaxTotalSizeBytes int64  `json:"max_total_size_bytes,omitempty"`
 }
 
 // GenerationDurationCapability represents either a bounded integer range or
@@ -70,6 +73,7 @@ type GenerationCapabilities struct {
 	BatchSizes        []int                        `json:"batch_sizes"`
 	AdvancedFields    []GenerationAdvancedField    `json:"advanced_fields"`
 	Requirements      []string                     `json:"requirements"`
+	ReferenceStyle    string                       `json:"reference_style,omitempty"`
 }
 
 func GenerationCapabilitiesForModel(capability ModelCapability) GenerationCapabilities {
@@ -91,6 +95,9 @@ func GenerationCapabilitiesForModel(capability ModelCapability) GenerationCapabi
 	}
 	if capability.Protocol == ProtocolContextIR {
 		result.Prompt.MaxLength = maxContextPromptLength
+	}
+	if capability.Family == "minimax-h3-comfyui" {
+		result.ReferenceStyle = "picture"
 	}
 	if capability.Protocol == ProtocolMidjourneyVideo {
 		result.BatchSizes = []int{1, 2, 4}
@@ -155,6 +162,11 @@ func generationMediaCapabilities(capability ModelCapability) []GenerationMediaCa
 			add("image", "images", "reference", 0, 9)
 			add("video", "metadata.video_urls", "reference", 0, maxVideos)
 			add("audio", "metadata.audio_urls", "reference", 0, 3)
+		case "minimax-h3-comfyui":
+			media = append(media,
+				GenerationMediaCapability{Type: "image", Field: "images", Role: "reference", MaxItems: 9, MaxSizeBytes: 20 << 20, MaxTotalSizeBytes: 80 << 20},
+				GenerationMediaCapability{Type: "audio", Field: "metadata.audio_urls", Role: "reference", MaxItems: 3, Accept: "audio/mpeg,audio/wav,audio/x-wav,.mp3,.wav", MaxSizeBytes: 10 << 20, MaxTotalSizeBytes: 10 << 20},
+			)
 		case "seedance-2.5":
 			add("image", "metadata.content", "reference", 0, 30)
 			add("video", "metadata.content", "reference", 0, 10)
@@ -230,6 +242,8 @@ func supportedDurations(capability ModelCapability) GenerationDurationCapability
 	case "minimax-h3-ow":
 		result.Min, result.Max = 5, 15
 		result.Values = []int{5, 10, 15}
+	case "minimax-h3-comfyui":
+		result.Min, result.Max = 3, 15
 	case "minimax-h3-context-ir":
 		result.Min, result.Max = 4, 15
 	case "zhenzhen-video":
@@ -258,6 +272,8 @@ func supportedResolutions(capability ModelCapability) []string {
 		return []string{"720p", "1080p"}
 	case "hailuo-h3":
 		return []string{"768P", "2K"}
+	case "minimax-h3-comfyui":
+		return []string{"480p", "608p", "768p", "896p", "1088p", "1280p", "1440p"}
 	case "flux-3-video":
 		return []string{"hd", "fhd"}
 	case "minimax-h3-ow":
@@ -293,6 +309,8 @@ func supportedAspectRatios(capability ModelCapability) []string {
 		return []string{"auto", "21:9", "2:1", "16:9", "4:3", "1:1", "3:4", "9:16"}
 	case "minimax-h3-ow":
 		return []string{"1:1", "2:3", "3:2", "3:4", "4:3", "9:16", "16:9", "21:9"}
+	case "minimax-h3-comfyui":
+		return []string{"16:9", "9:16"}
 	case "vidu-q3":
 		return []string{"16:9", "9:16", "1:1", "4:3", "3:4"}
 	case "minimax-h3-context-ir":

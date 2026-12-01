@@ -4,6 +4,7 @@ import (
 	"math"
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -23,6 +24,64 @@ func TestTaskPriceConvertsCurrencyAndAddsPerSecondSurcharge(t *testing.T) {
 			assert.Equal(t, 771429, quota)
 		})
 	}
+}
+
+func TestTaskPriceAppliesFrozenExchangeRateToVideoAmountAndQuota(t *testing.T) {
+	price := &TaskPriceSnapshot{USDToCNY: 7.3, QuotaPerUSD: 500000, ApplyExchangeRate: true, GroupRatio: 1, Seconds: 5}
+	for _, usage := range []struct {
+		amount   float64
+		currency string
+	}{
+		{amount: 2.863874, currency: "CNY"},
+		{amount: 0.3923115068493151, currency: "USD"},
+	} {
+		t.Run(usage.currency, func(t *testing.T) {
+			amount, quota, clamp, err := price.Calculate(&TaskUsage{Amount: &usage.amount, Currency: usage.currency})
+			require.NoError(t, err)
+			assert.Nil(t, clamp)
+			assert.InDelta(t, 2.863874, amount, 1e-12)
+			assert.Equal(t, 1431937, quota)
+		})
+	}
+}
+
+func TestTaskPricePersistedSnapshotsPreserveTheirBillingContract(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		snapshot string
+		quota    int
+	}{
+		{
+			name:     "legacy task retains USD quota conversion",
+			snapshot: `{"usd_to_cny":7.3,"quota_per_usd":500000,"group_ratio":1,"seconds":5}`,
+			quota:    196156,
+		},
+		{
+			name:     "new video task restores the exchange rate adjustment",
+			snapshot: `{"usd_to_cny":7.3,"quota_per_usd":500000,"apply_exchange_rate":true,"group_ratio":1,"seconds":5}`,
+			quota:    1431937,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var price TaskPriceSnapshot
+			require.NoError(t, common.UnmarshalJsonStr(test.snapshot, &price))
+			amount := 2.863874
+			_, quota, clamp, err := price.Calculate(&TaskUsage{Amount: &amount, Currency: "CNY"})
+			require.NoError(t, err)
+			assert.Nil(t, clamp)
+			assert.Equal(t, test.quota, quota)
+		})
+	}
+}
+
+func TestTaskPriceRejectsExchangeRateAdjustedQuotaOverflow(t *testing.T) {
+	price := &TaskPriceSnapshot{USDToCNY: 7.3, QuotaPerUSD: 500000, ApplyExchangeRate: true, GroupRatio: 1, Seconds: 5}
+	amount := 1000.0
+	_, quota, clamp, err := price.Calculate(&TaskUsage{Amount: &amount, Currency: "USD"})
+	require.Error(t, err)
+	require.NotNil(t, clamp)
+	assert.Equal(t, common.MaxQuota, quota)
+	assert.Equal(t, common.QuotaClampOverflow, clamp.Kind)
 }
 
 func TestTaskPriceRejectsMissingInvalidAndOverflowingAmounts(t *testing.T) {

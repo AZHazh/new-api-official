@@ -1,6 +1,11 @@
 package seedance
 
-import relaycommon "github.com/QuantumNous/new-api/relay/common"
+import (
+	"encoding/json"
+
+	"github.com/QuantumNous/new-api/common"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
+)
 
 // VideoRequest is the normalized request accepted by the Seedance main video
 // and Context IR protocols. Optional scalar fields are pointers so explicit
@@ -145,6 +150,29 @@ type contextIRTaskResponse struct {
 	ResultText string                 `json:"result_text,omitempty"`
 	Error      *upstreamError         `json:"error,omitempty"`
 	Data       *contextIRTaskResponse `json:"data,omitempty"`
+}
+
+type legacyVideoTaskResponse struct {
+	Usage      *relaycommon.TaskUsage   `json:"usage,omitempty"`
+	ID         json.RawMessage          `json:"id,omitempty"`
+	TaskID     string                   `json:"task_id,omitempty"`
+	Status     string                   `json:"status,omitempty"`
+	Progress   json.RawMessage          `json:"progress,omitempty"`
+	ResultURL  string                   `json:"result_url,omitempty"`
+	FailReason string                   `json:"fail_reason,omitempty"`
+	Error      *upstreamError           `json:"error,omitempty"`
+	Data       *legacyVideoTaskResponse `json:"data,omitempty"`
+}
+
+func (response *legacyVideoTaskResponse) upstreamTaskID() string {
+	if response.TaskID != "" {
+		return response.TaskID
+	}
+	// Legacy envelopes use numeric database IDs; only an opaque string ID can
+	// substitute for task_id in a direct provider response.
+	var id string
+	_ = common.Unmarshal(response.ID, &id)
+	return id
 }
 
 type midjourneySubmitResponse struct {

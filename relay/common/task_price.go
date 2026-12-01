@@ -17,8 +17,10 @@ type TaskUsage struct {
 // TaskPriceSnapshot freezes currency conversion and site pricing at submission.
 // FinalQuota is a pointer because a successful task can legitimately cost zero.
 type TaskPriceSnapshot struct {
-	USDToCNY          float64    `json:"usd_to_cny"`
-	QuotaPerUSD       float64    `json:"quota_per_usd"`
+	USDToCNY    float64 `json:"usd_to_cny"`
+	QuotaPerUSD float64 `json:"quota_per_usd"`
+	// Older tasks omit this flag and retain their original billing contract.
+	ApplyExchangeRate bool       `json:"apply_exchange_rate,omitempty"`
 	GroupRatio        float64    `json:"group_ratio"`
 	Seconds           int        `json:"seconds"`
 	ExtraPerSecondCNY float64    `json:"extra_per_second_cny"`
@@ -52,6 +54,9 @@ func (p *TaskPriceSnapshot) Calculate(usage *TaskUsage) (float64, int, *common.Q
 		return 0, 0, nil, fmt.Errorf("unsupported upstream currency")
 	}
 	priceUSD := (amountUSD + float64(p.Seconds)*p.ExtraPerSecondCNY/p.USDToCNY) * p.GroupRatio
+	if p.ApplyExchangeRate {
+		priceUSD *= p.USDToCNY
+	}
 	quota, clamp := common.QuotaRoundChecked(priceUSD * p.QuotaPerUSD)
 	if clamp != nil {
 		return 0, quota, clamp, fmt.Errorf("task price exceeds the supported quota range")

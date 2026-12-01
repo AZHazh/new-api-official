@@ -234,6 +234,7 @@ function normalizeMediaRequirement(raw: unknown): VideoMediaRequirement | null {
     maxSizeBytes:
       maxSizeBytes ??
       (maxSizeMb ? maxSizeMb * 1024 * 1024 : DEFAULT_MAX_UPLOAD_BYTES),
+    maxTotalSizeBytes: positiveNumber(raw.max_total_size_bytes),
     accept: firstString(raw.accept) ?? MEDIA_ACCEPT[kind],
   }
 }
@@ -562,6 +563,8 @@ export function normalizeVideoModel(raw: unknown): VideoGenerationModel | null {
     media,
     priceUsd,
     upstreamPricing: raw.upstream_pricing === true,
+    referenceStyle:
+      capability.reference_style === 'picture' ? 'picture' : undefined,
     groupRatios,
     groups,
     defaultGroup: firstString(raw.default_group, capability.default_group),
@@ -602,11 +605,13 @@ function acceptedMime(file: File, requirement: VideoMediaRequirement): boolean {
 export function validateAssetSelection(
   files: File[],
   currentCount: number,
-  requirement: VideoMediaRequirement
+  requirement: VideoMediaRequirement,
+  currentSizeBytes = 0
 ): AssetSelectionResult {
   const accepted: File[] = []
   const rejected: AssetSelectionResult['rejected'] = []
   let remaining = Math.max(0, requirement.max - currentCount)
+  let totalSizeBytes = currentSizeBytes
   for (const file of files) {
     if (!acceptedMime(file, requirement)) {
       rejected.push({ file, code: 'unsupported_type' })
@@ -624,7 +629,19 @@ export function validateAssetSelection(
       rejected.push({ file, code: 'too_many_files', max: requirement.max })
       continue
     }
+    if (
+      requirement.maxTotalSizeBytes &&
+      totalSizeBytes + file.size > requirement.maxTotalSizeBytes
+    ) {
+      rejected.push({
+        file,
+        code: 'file_too_large',
+        max: requirement.maxTotalSizeBytes,
+      })
+      continue
+    }
     accepted.push(file)
+    totalSizeBytes += file.size
     remaining -= 1
   }
   return { accepted, rejected }
@@ -743,19 +760,27 @@ export function validateGeneration(
 }
 
 export function buildVideoAssetReferences(
-  assets: VideoAsset[]
+  assets: VideoAsset[],
+  referenceStyle?: VideoGenerationModel['referenceStyle']
 ): VideoAssetReference[] {
   const counts: Record<VideoMediaKind, number> = {
     image: 0,
     video: 0,
     audio: 0,
   }
-  return assets.map((asset) => {
+  const referenceAssets =
+    referenceStyle === 'picture'
+      ? assets.filter((asset) => asset.kind === 'image')
+      : assets
+  return referenceAssets.map((asset) => {
     counts[asset.kind] += 1
     const label = MEDIA_REFERENCE_LABELS[asset.kind]
     return {
       assetId: asset.id,
-      token: `@${label} ${counts[asset.kind]}`,
+      token:
+        referenceStyle === 'picture'
+          ? `<Picture ${counts.image}>`
+          : `@${label} ${counts[asset.kind]}`,
     }
   })
 }

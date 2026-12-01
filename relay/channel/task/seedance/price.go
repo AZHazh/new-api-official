@@ -59,9 +59,10 @@ func (a *TaskAdaptor) EstimatePrice(c *gin.Context, info *relaycommon.RelayInfo,
 	}
 	common.OptionMapRWMutex.RLock()
 	snapshot := &relaycommon.TaskPriceSnapshot{
-		USDToCNY:    operation_setting.USDExchangeRate,
-		QuotaPerUSD: common.QuotaPerUnit,
-		GroupRatio:  groupRatio, Seconds: seconds, ExtraPerSecondCNY: extra,
+		USDToCNY:          operation_setting.USDExchangeRate,
+		QuotaPerUSD:       common.QuotaPerUnit,
+		ApplyExchangeRate: parsed.Capability.Protocol == ProtocolVideos || parsed.Capability.Protocol == ProtocolLegacyVideo,
+		GroupRatio:        groupRatio, Seconds: seconds, ExtraPerSecondCNY: extra,
 	}
 	common.OptionMapRWMutex.RUnlock()
 	body, err := a.BuildRequestBody(c, info)

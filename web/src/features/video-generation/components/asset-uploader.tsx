@@ -143,10 +143,10 @@ function AssetPreview(props: {
       )}
       {props.asset.status === 'failed' && (
         <p
-          className='text-destructive border-t px-2 py-1.5 text-xs'
+          className='text-destructive border-t px-2 py-1.5 text-xs break-words'
           title={props.asset.error}
         >
-          {t('Upload failed')}
+          {props.asset.error || t('Upload failed')}
         </p>
       )}
     </div>

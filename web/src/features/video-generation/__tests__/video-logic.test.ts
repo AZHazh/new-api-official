@@ -27,6 +27,7 @@ import {
   filterVideoHistoryTasks,
   normalizeVideoModel,
   normalizeVideoTask,
+  validateAssetSelection,
   validateGeneration,
   videoDownloadUrl,
 } from '../lib/video-logic'
@@ -67,6 +68,63 @@ function uploadedAsset(
 }
 
 describe('video generation contract', () => {
+  test('picture-style models offer numbered image references and omit audio tags', () => {
+    const model = modelFrom({
+      reference_style: 'picture',
+      media: [
+        { type: 'image', field: 'images', min_items: 0, max_items: 9 },
+        {
+          type: 'audio',
+          field: 'metadata.audio_urls',
+          min_items: 0,
+          max_items: 3,
+        },
+      ],
+    })
+    const references = buildVideoAssetReferences(
+      [
+        uploadedAsset(model.media[0], 'https://cdn.example/a.png'),
+        uploadedAsset(model.media[1], 'https://cdn.example/a.mp3'),
+        uploadedAsset(model.media[0], 'https://cdn.example/b.png'),
+      ],
+      model.referenceStyle
+    )
+
+    assert.deepEqual(
+      references.map((reference) => reference.token),
+      ['<Picture 1>', '<Picture 2>']
+    )
+  })
+
+  test('media selection includes existing files in the model total size limit', () => {
+    const model = modelFrom({
+      media: [
+        {
+          type: 'image',
+          field: 'images',
+          min_items: 0,
+          max_items: 9,
+          max_size_bytes: 4,
+          max_total_size_bytes: 7,
+        },
+      ],
+    })
+    const fitting = new File(['1234'], 'fitting.png', { type: 'image/png' })
+    const overflowing = new File(['1'], 'overflowing.png', {
+      type: 'image/png',
+    })
+    const result = validateAssetSelection(
+      [fitting, overflowing],
+      1,
+      model.media[0],
+      3
+    )
+
+    assert.deepEqual(result.accepted, [fitting])
+    assert.equal(result.rejected[0]?.file, overflowing)
+    assert.equal(result.rejected[0]?.code, 'file_too_large')
+  })
+
   test('requires a prompt only when the selected model marks it required', () => {
     const model = modelFrom({
       prompt: { supported: true, required: true, max_length: 2_000 },
