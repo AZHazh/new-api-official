@@ -79,7 +79,7 @@ export type VideoGenerationModel = {
   media: VideoMediaRequirement[]
   priceUsd?: number
   upstreamPricing?: boolean
-  referenceStyle?: 'picture'
+  referenceStyle?: 'picture' | 'picture_audio'
   groupRatios: Record<string, number>
   groups: string[]
   defaultGroup?: string

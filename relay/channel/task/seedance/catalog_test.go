@@ -8,13 +8,13 @@ import (
 )
 
 func TestCatalogHasExactVideoScope(t *testing.T) {
-	require.Len(t, VideoModelCatalog, 106)
+	require.Len(t, VideoModelCatalog, 107)
 	require.Len(t, ContextIRModelCatalog, 3)
-	require.Len(t, ModelList, 106)
+	require.Len(t, ModelList, 107)
 	require.Len(t, ContextIRModelList, 3)
-	require.Len(t, AllModelList, 109)
+	require.Len(t, AllModelList, 110)
 
-	seen := make(map[string]Protocol, 109)
+	seen := make(map[string]Protocol, 110)
 	for _, capability := range append(append([]ModelCapability{}, VideoModelCatalog...), ContextIRModelCatalog...) {
 		_, duplicate := seen[capability.Name]
 		assert.Falsef(t, duplicate, "duplicate catalog model %s", capability.Name)
@@ -22,7 +22,7 @@ func TestCatalogHasExactVideoScope(t *testing.T) {
 		assert.NotEmpty(t, capability.Family)
 		assert.NotEmpty(t, capability.Kind)
 	}
-	require.Len(t, seen, 109)
+	require.Len(t, seen, 110)
 
 	for _, name := range ContextIRModelList {
 		assert.True(t, IsContextIRModel(name))
@@ -41,6 +41,7 @@ func TestClassifyDiscoveredModelFailsClosed(t *testing.T) {
 	}{
 		{model: "seedance-2.0-mini-t2v", category: DiscoveredModelVideoOutput, selectable: true},
 		{model: "minimax-h3-comfyui-max", category: DiscoveredModelVideoOutput, selectable: true},
+		{model: "minimax-h3-comfyui-ref-768p", category: DiscoveredModelVideoOutput, selectable: true},
 		{model: "minmax-h3-context-ir-text", category: DiscoveredModelVideoPromptEnhancer, selectable: true},
 		{model: "midjourney-video", category: DiscoveredModelMidjourneyVideo, selectable: true},
 		{model: "seedream-v5-pro-t2i", category: DiscoveredModelNonVideo},

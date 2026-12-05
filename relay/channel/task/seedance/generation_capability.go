@@ -98,6 +98,9 @@ func GenerationCapabilitiesForModel(capability ModelCapability) GenerationCapabi
 	}
 	if capability.Family == "minimax-h3-comfyui" {
 		result.ReferenceStyle = "picture"
+		if capability.Name == "minimax-h3-comfyui-ref-768p" {
+			result.ReferenceStyle = "picture_audio"
+		}
 	}
 	if capability.Protocol == ProtocolMidjourneyVideo {
 		result.BatchSizes = []int{1, 2, 4}
@@ -163,6 +166,13 @@ func generationMediaCapabilities(capability ModelCapability) []GenerationMediaCa
 			add("video", "metadata.video_urls", "reference", 0, maxVideos)
 			add("audio", "metadata.audio_urls", "reference", 0, 3)
 		case "minimax-h3-comfyui":
+			if capability.Name == "minimax-h3-comfyui-ref-768p" {
+				media = append(media,
+					GenerationMediaCapability{Type: "image", Field: "images", Role: "reference", MaxItems: 9, MaxSizeBytes: 10 << 20},
+					GenerationMediaCapability{Type: "audio", Field: "metadata.audio_urls", Role: "reference", MaxItems: 3, Accept: "audio/mpeg,audio/wav,audio/x-wav,.mp3,.wav", MaxSizeBytes: 10 << 20},
+				)
+				break
+			}
 			media = append(media,
 				GenerationMediaCapability{Type: "image", Field: "images", Role: "reference", MaxItems: 9, MaxSizeBytes: 20 << 20, MaxTotalSizeBytes: 80 << 20},
 				GenerationMediaCapability{Type: "audio", Field: "metadata.audio_urls", Role: "reference", MaxItems: 3, Accept: "audio/mpeg,audio/wav,audio/x-wav,.mp3,.wav", MaxSizeBytes: 10 << 20, MaxTotalSizeBytes: 10 << 20},
@@ -273,6 +283,9 @@ func supportedResolutions(capability ModelCapability) []string {
 	case "hailuo-h3":
 		return []string{"768P", "2K"}
 	case "minimax-h3-comfyui":
+		if capability.Name == "minimax-h3-comfyui-ref-768p" {
+			return []string{"480p", "672p", "736p", "768p"}
+		}
 		return []string{"480p", "608p", "768p", "896p", "1088p", "1280p", "1440p"}
 	case "flux-3-video":
 		return []string{"hd", "fhd"}
@@ -310,6 +323,9 @@ func supportedAspectRatios(capability ModelCapability) []string {
 	case "minimax-h3-ow":
 		return []string{"1:1", "2:3", "3:2", "3:4", "4:3", "9:16", "16:9", "21:9"}
 	case "minimax-h3-comfyui":
+		if capability.Name == "minimax-h3-comfyui-ref-768p" {
+			return []string{"16:9", "9:16", "1:1", "4:3", "3:4", "3:2", "2:3"}
+		}
 		return []string{"16:9", "9:16"}
 	case "vidu-q3":
 		return []string{"16:9", "9:16", "1:1", "4:3", "3:4"}
@@ -428,6 +444,9 @@ func generationDefaults(capability ModelCapability, capabilities GenerationCapab
 		defaults.Resolution = "720p"
 	} else if len(capabilities.Resolutions) > 0 {
 		defaults.Resolution = capabilities.Resolutions[0]
+	}
+	if capability.Name == "minimax-h3-comfyui-ref-768p" {
+		defaults.Resolution = "768p"
 	}
 	if contains(capabilities.AspectRatios, "adaptive") {
 		defaults.AspectRatio = "adaptive"

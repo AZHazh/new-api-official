@@ -68,6 +68,35 @@ function uploadedAsset(
 }
 
 describe('video generation contract', () => {
+  test('picture and audio style keeps independently numbered image and audio references', () => {
+    const model = modelFrom({
+      reference_style: 'picture_audio',
+      media: [
+        { type: 'image', field: 'images', min_items: 0, max_items: 9 },
+        {
+          type: 'audio',
+          field: 'metadata.audio_urls',
+          min_items: 0,
+          max_items: 3,
+        },
+      ],
+    })
+    const references = buildVideoAssetReferences(
+      [
+        uploadedAsset(model.media[0], 'https://cdn.example/a.png'),
+        uploadedAsset(model.media[1], 'https://cdn.example/a.mp3'),
+        uploadedAsset(model.media[0], 'https://cdn.example/b.png'),
+        uploadedAsset(model.media[1], 'https://cdn.example/b.mp3'),
+      ],
+      model.referenceStyle
+    )
+
+    assert.deepEqual(
+      references.map((reference) => reference.token),
+      ['<Picture 1>', '<Audio 1>', '<Picture 2>', '<Audio 2>']
+    )
+  })
+
   test('picture-style models offer numbered image references and omit audio tags', () => {
     const model = modelFrom({
       reference_style: 'picture',

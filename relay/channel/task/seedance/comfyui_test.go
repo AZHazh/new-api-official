@@ -1,6 +1,7 @@
 package seedance
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -64,82 +65,154 @@ func TestComfyUIMaxValidatesTextAndReferenceRequests(t *testing.T) {
 	}
 }
 
-func TestComfyUIMaxQuotesSubmitsAndPollsTheDocumentedProtocol(t *testing.T) {
-	previousFX, previousQuota := operation_setting.USDExchangeRate, common.QuotaPerUnit
-	operation_setting.USDExchangeRate, common.QuotaPerUnit = 7.3, 500000
-	common.OptionMapRWMutex.Lock()
-	previousRules, existed := common.OptionMap[operation_setting.MiniMaxPriceOptionKey]
-	if common.OptionMap == nil {
-		common.OptionMap = make(map[string]string)
+func TestComfyUIRef768PAdvertisesItsDocumentedGenerationCapabilities(t *testing.T) {
+	capability, ok := CapabilityForModel("minimax-h3-comfyui-ref-768p")
+	require.True(t, ok)
+	result := GenerationCapabilitiesForModel(capability)
+	assert.Equal(t, []string{"480p", "672p", "736p", "768p"}, result.Resolutions)
+	assert.Equal(t, []string{"16:9", "9:16", "1:1", "4:3", "3:4", "3:2", "2:3"}, result.AspectRatios)
+	assert.Equal(t, "768p", result.Defaults.Resolution)
+	assert.Equal(t, "16:9", result.Defaults.AspectRatio)
+	require.NotNil(t, result.Defaults.Duration)
+	assert.Equal(t, 5, *result.Defaults.Duration)
+	assert.Equal(t, 3, result.Durations.Min)
+	assert.Equal(t, 15, result.Durations.Max)
+	assert.True(t, result.Prompt.Required)
+	assert.Equal(t, "picture_audio", result.ReferenceStyle)
+	require.Len(t, result.Media, 2)
+	assert.Equal(t, GenerationMediaCapability{Type: "image", Field: "images", Role: "reference", MaxItems: 9, MaxSizeBytes: 10 << 20}, result.Media[0])
+	assert.Equal(t, GenerationMediaCapability{Type: "audio", Field: "metadata.audio_urls", Role: "reference", MaxItems: 3, Accept: "audio/mpeg,audio/wav,audio/x-wav,.mp3,.wav", MaxSizeBytes: 10 << 20}, result.Media[1])
+	assert.NotContains(t, result.Requirements, "at_least_one_media")
+}
+
+func TestComfyUIRef768PValidatesDocumentedInputsAndReferenceIndices(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		body  string
+		valid bool
+	}{
+		{name: "text only with defaults", body: `{"prompt":"a teapot rotates"}`, valid: true},
+		{name: "image and audio reference tags", body: `{"prompt":"<Picture 1> sings along to <Audio 1>","images":["https://cdn.example/a.png"],"seconds":"3","metadata":{"resolution":"736p","ratio":"1:1","audio_urls":["https://cdn.example/a.wav"]}}`, valid: true},
+		{name: "audio without images", body: `{"prompt":"a singer sings along to <Audio 1>","seconds":"15","metadata":{"resolution":"672p","ratio":"2:3","audio_urls":["https://cdn.example/a.mp3"]}}`, valid: true},
+		{name: "missing prompt", body: `{}`},
+		{name: "too short", body: `{"prompt":"move","seconds":"2"}`},
+		{name: "too long", body: `{"prompt":"move","seconds":"16"}`},
+		{name: "overflow duration", body: `{"prompt":"move","seconds":"18446744073686646784"}`},
+		{name: "unsupported resolution", body: `{"prompt":"move","metadata":{"resolution":"1440p"}}`},
+		{name: "unsupported ratio", body: `{"prompt":"move","metadata":{"ratio":"21:9"}}`},
+		{name: "unsupported video", body: `{"prompt":"move","metadata":{"video_url":"https://cdn.example/a.mp4"}}`},
+		{name: "unsupported seed", body: `{"prompt":"move","metadata":{"seed":1}}`},
+		{name: "unsupported prompt extension", body: `{"prompt":"move","metadata":{"prompt_extend":true}}`},
+		{name: "picture reference out of range", body: `{"prompt":"<Picture 2> moves","images":["https://cdn.example/a.png"]}`},
+		{name: "zero audio reference", body: `{"prompt":"sing to <Audio 0>","metadata":{"audio_urls":["https://cdn.example/a.mp3"]}}`},
+		{name: "audio reference out of range", body: `{"prompt":"sing to <Audio 2>","metadata":{"audio_urls":["https://cdn.example/a.mp3"]}}`},
+		{name: "too many audio files", body: `{"prompt":"move","metadata":{"audio_urls":["https://cdn.example/a.mp3","https://cdn.example/b.mp3","https://cdn.example/c.mp3","https://cdn.example/d.mp3"]}}`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			var request map[string]any
+			require.NoError(t, common.UnmarshalJsonStr(test.body, &request))
+			request["model"] = "minimax-h3-comfyui-ref-768p"
+			body, err := common.Marshal(request)
+			require.NoError(t, err)
+			c, _ := newTaskContext(http.MethodPost, "/v1/videos", string(body))
+			taskErr := (&TaskAdaptor{}).ValidateRequestAndSetAction(c, &relaycommon.RelayInfo{})
+			if test.valid {
+				require.Nil(t, taskErr)
+			} else {
+				require.NotNil(t, taskErr)
+			}
+		})
 	}
-	common.OptionMap[operation_setting.MiniMaxPriceOptionKey] = `{"*":0.02}`
-	common.OptionMapRWMutex.Unlock()
-	t.Cleanup(func() {
-		operation_setting.USDExchangeRate, common.QuotaPerUnit = previousFX, previousQuota
-		common.OptionMapRWMutex.Lock()
-		defer common.OptionMapRWMutex.Unlock()
-		if existed {
-			common.OptionMap[operation_setting.MiniMaxPriceOptionKey] = previousRules
-		} else {
-			delete(common.OptionMap, operation_setting.MiniMaxPriceOptionKey)
-		}
-	})
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		assert.Equal(t, "Bearer comfyui-key", r.Header.Get("Authorization"))
-		if r.Method == http.MethodPost {
-			var body map[string]any
-			require.NoError(t, common.DecodeJson(r.Body, &body))
-			assert.Equal(t, "5", body["seconds"])
-			assert.Equal(t, "minimax-h3-comfyui-max", body["model"])
-			assert.Equal(t, "480p", body["metadata"].(map[string]any)["resolution"])
-		}
-		switch r.URL.Path {
-		case "/v1/video/generations/estimate":
-			_, _ = io.WriteString(w, `{"estimate_available":true,"amount":0.1115625,"currency":"CNY","basis":"rate"}`)
-		case "/v1/video/generations":
-			_, _ = io.WriteString(w, `{"code":"success","data":{"task_id":"upstream-comfyui","status":"SUBMITTED"}}`)
-		case "/v1/video/generations/upstream-comfyui":
-			_, _ = io.WriteString(w, `{"code":"success","usage":{"amount":0.12,"currency":"CNY"},"data":{"task_id":"upstream-comfyui","status":"SUCCESS","progress":"100%","result_url":"https://cdn.example/private-result.mp4"}}`)
-		default:
-			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	defer server.Close()
-	c, info := validateRequest(t, "/v1/videos", `{"model":"minimax-h3-comfyui-max","prompt":"a teapot rotates"}`)
-	info.UpstreamModelName = info.OriginModelName
-	adaptor := &TaskAdaptor{baseURL: server.URL, apiKey: "comfyui-key"}
-	quote, err := adaptor.EstimatePrice(c, info, 1)
-	require.NoError(t, err)
-	require.NotNil(t, quote.Amount)
-	assert.InDelta(t, 0.2115625, *quote.Amount, 1e-12)
-	assert.Equal(t, 105781, quote.Quota)
-	body, err := adaptor.BuildRequestBody(c, info)
-	require.NoError(t, err)
-	response, err := adaptor.DoRequest(c, info, body)
-	require.NoError(t, err)
-	upstreamID, safeData, taskErr := adaptor.DoResponse(c, response, info)
-	require.Nil(t, taskErr)
-	assert.Equal(t, "upstream-comfyui", upstreamID)
-	assert.NotContains(t, string(safeData), upstreamID)
-	response, err = adaptor.FetchTask(server.URL, "comfyui-key", map[string]any{"task_id": upstreamID, "action": ActionVideo, "model": info.UpstreamModelName}, "")
-	require.NoError(t, err)
-	responseBody, err := io.ReadAll(response.Body)
-	require.NoError(t, err)
-	require.NoError(t, response.Body.Close())
-	task := &model.Task{TaskID: "task_public", Action: ActionVideo, Properties: model.Properties{UpstreamModelName: info.UpstreamModelName}}
-	result, safeData, urls, _, _, err := adaptor.ParseTaskResultForTask(responseBody, task)
-	require.NoError(t, err)
-	assert.Equal(t, string(model.TaskStatusSuccess), result.Status)
-	assert.Equal(t, []string{"https://cdn.example/private-result.mp4"}, urls)
-	assert.NotContains(t, string(safeData), "private-result.mp4")
-	assert.NotContains(t, string(safeData), "upstream-comfyui")
-	assert.Contains(t, string(safeData), "/v1/videos/task_public/content")
-	amount, quota, clamp, err := quote.Snapshot.Calculate(result.Usage)
-	require.NoError(t, err)
-	assert.Nil(t, clamp)
-	assert.InDelta(t, 0.22, amount, 1e-12)
-	assert.Equal(t, 110000, quota)
+}
+
+func TestComfyUIQuotesSubmitsAndPollsTheDocumentedProtocol(t *testing.T) {
+	for _, test := range []struct {
+		model      string
+		resolution string
+		amount     float64
+		quota      int
+	}{
+		{model: "minimax-h3-comfyui-max", resolution: "480p", amount: 0.1115625, quota: 105781},
+		{model: "minimax-h3-comfyui-ref-768p", resolution: "768p", amount: 0.3625, quota: 231250},
+	} {
+		t.Run(test.model, func(t *testing.T) {
+			previousFX, previousQuota := operation_setting.USDExchangeRate, common.QuotaPerUnit
+			operation_setting.USDExchangeRate, common.QuotaPerUnit = 7.3, 500000
+			common.OptionMapRWMutex.Lock()
+			previousRules, existed := common.OptionMap[operation_setting.MiniMaxPriceOptionKey]
+			if common.OptionMap == nil {
+				common.OptionMap = make(map[string]string)
+			}
+			common.OptionMap[operation_setting.MiniMaxPriceOptionKey] = `{"*":0.02}`
+			common.OptionMapRWMutex.Unlock()
+			t.Cleanup(func() {
+				operation_setting.USDExchangeRate, common.QuotaPerUnit = previousFX, previousQuota
+				common.OptionMapRWMutex.Lock()
+				defer common.OptionMapRWMutex.Unlock()
+				if existed {
+					common.OptionMap[operation_setting.MiniMaxPriceOptionKey] = previousRules
+				} else {
+					delete(common.OptionMap, operation_setting.MiniMaxPriceOptionKey)
+				}
+			})
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "Bearer comfyui-key", r.Header.Get("Authorization"))
+				if r.Method == http.MethodPost {
+					var body map[string]any
+					require.NoError(t, common.DecodeJson(r.Body, &body))
+					assert.Equal(t, "5", body["seconds"])
+					assert.Equal(t, test.model, body["model"])
+					assert.Equal(t, test.resolution, body["metadata"].(map[string]any)["resolution"])
+				}
+				switch r.URL.Path {
+				case "/v1/video/generations/estimate":
+					_, _ = fmt.Fprintf(w, `{"estimate_available":true,"amount":%g,"currency":"CNY","basis":"rate"}`, test.amount)
+				case "/v1/video/generations":
+					_, _ = io.WriteString(w, `{"code":"success","data":{"task_id":"upstream-comfyui","status":"SUBMITTED"}}`)
+				case "/v1/video/generations/upstream-comfyui":
+					_, _ = io.WriteString(w, `{"code":"success","usage":{"amount":0.12,"currency":"CNY"},"data":{"task_id":"upstream-comfyui","status":"SUCCESS","progress":"100%","result_url":"https://cdn.example/private-result.mp4"}}`)
+				default:
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
+				}
+			}))
+			defer server.Close()
+			c, info := validateRequest(t, "/v1/videos", fmt.Sprintf(`{"model":%q,"prompt":"a teapot rotates"}`, test.model))
+			info.UpstreamModelName = info.OriginModelName
+			adaptor := &TaskAdaptor{baseURL: server.URL, apiKey: "comfyui-key"}
+			quote, err := adaptor.EstimatePrice(c, info, 1)
+			require.NoError(t, err)
+			require.NotNil(t, quote.Amount)
+			assert.InDelta(t, test.amount+0.1, *quote.Amount, 1e-12)
+			assert.Equal(t, test.quota, quote.Quota)
+			body, err := adaptor.BuildRequestBody(c, info)
+			require.NoError(t, err)
+			response, err := adaptor.DoRequest(c, info, body)
+			require.NoError(t, err)
+			upstreamID, safeData, taskErr := adaptor.DoResponse(c, response, info)
+			require.Nil(t, taskErr)
+			assert.Equal(t, "upstream-comfyui", upstreamID)
+			assert.NotContains(t, string(safeData), upstreamID)
+			response, err = adaptor.FetchTask(server.URL, "comfyui-key", map[string]any{"task_id": upstreamID, "action": ActionVideo, "model": info.UpstreamModelName}, "")
+			require.NoError(t, err)
+			responseBody, err := io.ReadAll(response.Body)
+			require.NoError(t, err)
+			require.NoError(t, response.Body.Close())
+			task := &model.Task{TaskID: "task_public", Action: ActionVideo, Properties: model.Properties{UpstreamModelName: info.UpstreamModelName}}
+			result, safeData, urls, _, _, err := adaptor.ParseTaskResultForTask(responseBody, task)
+			require.NoError(t, err)
+			assert.Equal(t, string(model.TaskStatusSuccess), result.Status)
+			assert.Equal(t, []string{"https://cdn.example/private-result.mp4"}, urls)
+			assert.NotContains(t, string(safeData), "private-result.mp4")
+			assert.NotContains(t, string(safeData), "upstream-comfyui")
+			assert.Contains(t, string(safeData), "/v1/videos/task_public/content")
+			amount, quota, clamp, err := quote.Snapshot.Calculate(result.Usage)
+			require.NoError(t, err)
+			assert.Nil(t, clamp)
+			assert.InDelta(t, 0.22, amount, 1e-12)
+			assert.Equal(t, 110000, quota)
+		})
+	}
 }
 
 func TestComfyUIMaxPollPreservesUsageFromTaskEnvelopeWithNumericID(t *testing.T) {

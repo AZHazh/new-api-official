@@ -38,17 +38,28 @@ func TestMiniMaxCatalogUsesUpstreamPricingForMappedAlias(t *testing.T) {
 }
 
 func TestComfyUIConfiguredInChannelAppearsInVideoCatalog(t *testing.T) {
-	db := setupVideoGenerationCatalogTest(t)
-	const modelName = "minimax-h3-comfyui-max"
-	require.NoError(t, db.Create(&model.Channel{Id: 7302, Type: constant.ChannelTypeSeedance, Key: "key", Status: common.ChannelStatusEnabled, Models: modelName, Group: "default"}).Error)
-	require.NoError(t, db.Create(&model.Ability{Group: "default", Model: modelName, ChannelId: 7302, Enabled: true}).Error)
-	catalog, err := buildVideoGenerationCatalog(&model.UserBase{Id: 81, Group: "default"}, "default", []string{"default"})
-	require.NoError(t, err)
-	require.Len(t, catalog.Models, 1)
-	assert.Equal(t, modelName, catalog.Models[0].ID)
-	assert.True(t, catalog.Models[0].UpstreamPricing)
-	assert.False(t, catalog.Models[0].PriceAvailable)
-	assert.Equal(t, []string{"480p", "608p", "768p", "896p", "1088p", "1280p", "1440p"}, catalog.Models[0].Capabilities.Resolutions)
+	for _, test := range []struct {
+		modelName   string
+		mapping     string
+		resolutions []string
+	}{
+		{modelName: "minimax-h3-comfyui-max", resolutions: []string{"480p", "608p", "768p", "896p", "1088p", "1280p", "1440p"}},
+		{modelName: "minimax-h3-comfyui-ref-768p", resolutions: []string{"480p", "672p", "736p", "768p"}},
+		{modelName: "local-ref-video", mapping: `{"local-ref-video":"minimax-h3-comfyui-ref-768p"}`, resolutions: []string{"480p", "672p", "736p", "768p"}},
+	} {
+		t.Run(test.modelName, func(t *testing.T) {
+			db := setupVideoGenerationCatalogTest(t)
+			require.NoError(t, db.Create(&model.Channel{Id: 7302, Type: constant.ChannelTypeSeedance, Key: "key", Status: common.ChannelStatusEnabled, Models: test.modelName, Group: "default", ModelMapping: &test.mapping}).Error)
+			require.NoError(t, db.Create(&model.Ability{Group: "default", Model: test.modelName, ChannelId: 7302, Enabled: true}).Error)
+			catalog, err := buildVideoGenerationCatalog(&model.UserBase{Id: 81, Group: "default"}, "default", []string{"default"})
+			require.NoError(t, err)
+			require.Len(t, catalog.Models, 1)
+			assert.Equal(t, test.modelName, catalog.Models[0].ID)
+			assert.True(t, catalog.Models[0].UpstreamPricing)
+			assert.False(t, catalog.Models[0].PriceAvailable)
+			assert.Equal(t, test.resolutions, catalog.Models[0].Capabilities.Resolutions)
+		})
+	}
 }
 
 func TestMiniMaxEstimateEndpointMapsModelAndDoesNotCreateTask(t *testing.T) {

@@ -1,6 +1,6 @@
 # MiniMax 视频计费
 
-适用于 Seedance 渠道中已接入的基础 MiniMax OW、Hailuo H3、Hailuo 2.3、ComfyUI Max（`minimax-h3-comfyui-max`）和 Context IR。MiniMax-H3 V2、H3 Max、Max Turbo 及其他 ComfyUI 型号尚未接入。
+适用于 Seedance 渠道中已接入的基础 MiniMax OW、Hailuo H3、Hailuo 2.3、ComfyUI Max（`minimax-h3-comfyui-max`）、ComfyUI TD 多参考（`minimax-h3-comfyui-ref-768p`）和 Context IR。MiniMax-H3 V2、H3 Max、Max Turbo 及其他 ComfyUI 型号尚未接入。
 
 上游文档：<https://api.seedance.nz/docs/#price-estimate>
 
@@ -50,3 +50,9 @@
 提交和查询使用上游 `/v1/video/generations` 协议，预估仍使用 `/v1/video/generations/estimate`。上游私有任务 ID 和结果直链仅保存在私有任务数据中；本站响应及历史记录使用本站任务 ID 和视频代理链接。价格沿用上游报价、汇率调整、每秒加价及持久化预扣/结算/退款规则。
 
 轮询的任务包裹中，`data.id` 是数字记录 ID，`data.task_id` 才是用于查询的任务 ID。最终费用读取任务层的 `data.usage.amount/currency`；更深一层 `data.data.usage` 是供应商的 Token 统计，不用于替代最终金额。
+
+## ComfyUI TD 多参考 · 768P
+
+在 Seedance 渠道启用 `minimax-h3-comfyui-ref-768p` 后，视频生成页自动显示对应选项。支持 3–15 秒，默认 5 秒；分辨率为 `480p` / `672p` / `736p` / `768p`，默认 `768p`；比例为 `16:9` / `9:16` / `1:1` / `4:3` / `3:4` / `3:2` / `2:3`。支持纯文本，或最多 9 张 PNG/JPEG/WebP 参考图与 3 段 MP3/WAV 参考音频，每个文件最多 10 MiB。与 Max 不同，这个型号允许在提示词中使用 `<Audio 1>`，图片引用使用 `<Picture 1>`；两类引用分别按上传顺序编号。参考视频、seed、提示词扩写开关不受支持。
+
+该型号复用 ComfyUI 的提交、预估、轮询和最终结算适配，并沿用本站已配置的汇率调整及每秒加价。上游按分辨率和时长计费，本站通过上游报价接口获取金额，不在代码中写死单价。

@@ -355,12 +355,16 @@ func validateMultiMedia(req *VideoRequest, capability ModelCapability, images, v
 			return fmt.Errorf("model %s allows at most 9 images and 3 audio files, without video references", capability.Name)
 		}
 		for _, reference := range comfyUIReferencePattern.FindAllStringSubmatch(prompt, -1) {
-			if reference[1] == "Audio" {
+			if reference[1] == "Audio" && capability.Name != "minimax-h3-comfyui-ref-768p" {
 				return fmt.Errorf("model %s does not accept Audio reference tags; describe the audio in words", capability.Name)
 			}
+			count := images
+			if reference[1] == "Audio" {
+				count = audio
+			}
 			index, err := strconv.Atoi(reference[2])
-			if err != nil || index < 1 || index > images {
-				return fmt.Errorf("Picture reference must identify one of the %d supplied images", images)
+			if err != nil || index < 1 || index > count {
+				return fmt.Errorf("%s reference must identify one of the %d supplied files of that type", reference[1], count)
 			}
 		}
 	case "minimax-h3-ow":

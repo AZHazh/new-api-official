@@ -167,6 +167,7 @@ var VideoModelCatalog = []ModelCapability{
 	videoModel("minimax-h3-ow-ref2va-audio-drive-fast", "minimax-h3-ow", TaskKindImage),
 	videoModel("minimax-h3-ow-t2v-fast", "minimax-h3-ow", TaskKindMulti),
 	{Name: "minimax-h3-comfyui-max", Family: "minimax-h3-comfyui", Protocol: ProtocolLegacyVideo, Kind: TaskKindMulti},
+	{Name: "minimax-h3-comfyui-ref-768p", Family: "minimax-h3-comfyui", Protocol: ProtocolLegacyVideo, Kind: TaskKindMulti},
 
 	videoModel("vidu-q3-pro-t2v", "vidu-q3", TaskKindText),
 	videoModel("vidu-q3-turbo-t2v", "vidu-q3", TaskKindText),

@@ -564,7 +564,10 @@ export function normalizeVideoModel(raw: unknown): VideoGenerationModel | null {
     priceUsd,
     upstreamPricing: raw.upstream_pricing === true,
     referenceStyle:
-      capability.reference_style === 'picture' ? 'picture' : undefined,
+      capability.reference_style === 'picture' ||
+      capability.reference_style === 'picture_audio'
+        ? capability.reference_style
+        : undefined,
     groupRatios,
     groups,
     defaultGroup: firstString(raw.default_group, capability.default_group),
@@ -768,19 +771,25 @@ export function buildVideoAssetReferences(
     video: 0,
     audio: 0,
   }
-  const referenceAssets =
-    referenceStyle === 'picture'
-      ? assets.filter((asset) => asset.kind === 'image')
-      : assets
+  let referenceAssets = assets
+  if (referenceStyle === 'picture') {
+    referenceAssets = assets.filter((asset) => asset.kind === 'image')
+  } else if (referenceStyle === 'picture_audio') {
+    referenceAssets = assets.filter(
+      (asset) => asset.kind === 'image' || asset.kind === 'audio'
+    )
+  }
   return referenceAssets.map((asset) => {
     counts[asset.kind] += 1
     const label = MEDIA_REFERENCE_LABELS[asset.kind]
+    let token = `@${label} ${counts[asset.kind]}`
+    if (referenceStyle === 'picture' || referenceStyle === 'picture_audio') {
+      const referenceLabel = asset.kind === 'image' ? 'Picture' : 'Audio'
+      token = `<${referenceLabel} ${counts[asset.kind]}>`
+    }
     return {
       assetId: asset.id,
-      token:
-        referenceStyle === 'picture'
-          ? `<Picture ${counts.image}>`
-          : `@${label} ${counts[asset.kind]}`,
+      token,
     }
   })
 }
