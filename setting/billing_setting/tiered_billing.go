@@ -3,8 +3,10 @@ package billing_setting
 import (
 	"fmt"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/QuantumNous/new-api/setting/video_setting"
 	"github.com/samber/lo"
 )
 
@@ -36,6 +38,9 @@ func init() {
 // ---------------------------------------------------------------------------
 
 func GetBillingMode(model string) string {
+	if video_setting.IsPerSecond(model) {
+		return video_setting.BillingPerSecond
+	}
 	if mode, ok := billingSetting.BillingMode[model]; ok {
 		return mode
 	}
@@ -57,6 +62,17 @@ func GetBillingExprCopy() map[string]string {
 
 func GetPricingSyncData(base map[string]any) map[string]any {
 	extra := make(map[string]any, 2)
+	videos := map[string]string{}
+	for name, definition := range video_setting.Snapshot().Models {
+		if definition.BillingMode == video_setting.BillingPerSecond {
+			if raw, err := common.Marshal(definition); err == nil {
+				videos[name] = string(raw)
+			}
+		}
+	}
+	if len(videos) > 0 {
+		extra["video_models"] = videos
+	}
 	if modes := GetBillingModeCopy(); len(modes) > 0 {
 		extra[BillingModeField] = modes
 	}

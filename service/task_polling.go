@@ -24,6 +24,7 @@ import (
 
 	"github.com/bytedance/gopkg/util/gopool"
 	"github.com/samber/lo"
+	"github.com/tidwall/gjson"
 )
 
 // TaskPollingAdaptor 定义轮询所需的最小适配器接口，避免 service -> relay 的循环依赖
@@ -63,6 +64,8 @@ func (e *taskPollRetryError) Error() string {
 // 打破 service -> relay -> relay/channel -> service 的循环依赖。
 var GetTaskAdaptorFunc func(platform constant.TaskPlatform) TaskPollingAdaptor
 
+var GetTaskAdaptorForTaskFunc func(task *model.Task) TaskPollingAdaptor
+
 // sweepTimedOutTasks 在主轮询之前独立清理超时任务。
 // 每次最多处理 100 条，剩余的下个周期继续处理。
 // 使用 per-task CAS (UpdateWithStatus) 防止覆盖被正常轮询已推进的任务。
@@ -83,7 +86,7 @@ func sweepTimedOutTasks(ctx context.Context) {
 
 	for _, task := range tasks {
 		isLegacy := task.SubmitTime > 0 && task.SubmitTime < model.TaskRefundLegacyCutoff
-		if !isLegacy && task.Status == model.TaskStatusSubmitting &&
+		if !isLegacy && (task.Status == model.TaskStatusSubmitting || task.Status == model.TaskStatusSubmitPending) &&
 			(task.BillingStatus == model.TaskBillingStatusReservePending || task.BillingStatus == model.TaskBillingStatusReserved) {
 			// Durable submission recovery owns these states. Closing them here can
 			// race an in-flight reservation/upstream request when an unusually short
@@ -478,10 +481,9 @@ func UpdateVideoTasks(ctx context.Context, platform constant.TaskPlatform, taskC
 }
 
 // pollingTaskKey keeps the in-memory polling batch collision-free when two
-// channels expose the same upstream task ID. Non-Seedance callers retain the
-// legacy key shape because their task maps are also used by older adapters.
+// channels expose the same upstream task ID. Suno retains its batch API key.
 func pollingTaskKey(platform constant.TaskPlatform, channelID int, upstreamID string) string {
-	if platform != constant.TaskPlatformSeedance {
+	if platform == constant.TaskPlatformSuno {
 		return upstreamID
 	}
 	return strconv.Itoa(channelID) + "\x00" + upstreamID
@@ -509,21 +511,16 @@ func updateVideoTasks(ctx context.Context, platform constant.TaskPlatform, chann
 	}
 	cacheGetChannel, err := model.CacheGetChannel(channelId)
 	if err != nil {
-		if platform == constant.TaskPlatformSeedance {
-			for _, upstreamID := range taskIds {
-				if task := pollingTask(taskM, platform, channelId, upstreamID); task != nil {
-					if recordErr := model.RecordTaskPollFailure(task.ID, 60, 5*60); recordErr != nil {
-						logger.LogWarn(ctx, fmt.Sprintf("Failed to defer Seedance task after channel lookup error %s: %s", task.TaskID, recordErr.Error()))
-					}
-				}
-			}
-			return fmt.Errorf("CacheGetChannel failed: %w", err)
-		}
-		// Collect DB primary key IDs for bulk update (taskIds are upstream IDs, not task_id column values)
 		var failedIDs []int64
 		for _, upstreamID := range taskIds {
-			if t := pollingTask(taskM, platform, channelId, upstreamID); t != nil {
-				failedIDs = append(failedIDs, t.ID)
+			if task := pollingTask(taskM, platform, channelId, upstreamID); task != nil {
+				if platform == constant.TaskPlatformSeedance || task.PrivateData.VideoModel != nil {
+					if recordErr := model.RecordTaskPollFailure(task.ID, 60, 5*60); recordErr != nil {
+						logger.LogWarn(ctx, fmt.Sprintf("Failed to defer video task after channel lookup error %s: %s", task.TaskID, recordErr.Error()))
+					}
+				} else {
+					failedIDs = append(failedIDs, task.ID)
+				}
 			}
 		}
 		errUpdate := model.TaskBulkUpdateByID(failedIDs, map[string]any{
@@ -537,6 +534,11 @@ func updateVideoTasks(ctx context.Context, platform constant.TaskPlatform, chann
 		return fmt.Errorf("CacheGetChannel failed: %w", err)
 	}
 	adaptor := GetTaskAdaptorFunc(platform)
+	if adaptor == nil && GetTaskAdaptorForTaskFunc != nil {
+		if task := pollingTask(taskM, platform, channelId, taskIds[0]); task != nil && task.PrivateData.VideoModel != nil {
+			adaptor = GetTaskAdaptorForTaskFunc(task)
+		}
+	}
 	if adaptor == nil {
 		return fmt.Errorf("video adaptor not found")
 	}
@@ -557,7 +559,8 @@ func updateVideoTasks(ctx context.Context, platform constant.TaskPlatform, chann
 			} else {
 				logger.LogError(ctx, fmt.Sprintf("Failed to update an unknown video task: %s", err.Error()))
 			}
-			if platform == constant.TaskPlatformSeedance {
+			task := pollingTask(taskM, platform, channelId, taskId)
+			if platform == constant.TaskPlatformSeedance || (task != nil && task.PrivateData.VideoModel != nil) {
 				minimumDelay := int64(5)
 				var retryErr *taskPollRetryError
 				if errors.As(err, &retryErr) && retryErr.retryAfterSeconds > minimumDelay {
@@ -598,6 +601,16 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 	if task == nil {
 		return fmt.Errorf("task is not present in the polling batch")
 	}
+	if task.PrivateData.VideoModel != nil {
+		if GetTaskAdaptorForTaskFunc == nil {
+			return fmt.Errorf("configured video polling factory is unavailable")
+		}
+		adaptor = GetTaskAdaptorForTaskFunc(task)
+		if adaptor == nil {
+			return fmt.Errorf("configured video polling adaptor is unavailable")
+		}
+		adaptor.Init(&relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelBaseUrl: baseURL, ApiKey: ch.Key}})
+	}
 	privateResultAdaptor, hasPrivateResults := adaptor.(TaskPollingPrivateResultAdaptor)
 	key := ch.Key
 
@@ -614,7 +627,10 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 		"action":  task.Action,
 		"context": ctx,
 	}
-	if task.Platform == constant.TaskPlatformSeedance {
+	if task.PrivateData.VideoModel != nil {
+		fetchRequest["video_protocol"] = task.PrivateData.VideoModel.Protocol
+	}
+	if task.Platform == constant.TaskPlatformSeedance || task.PrivateData.VideoModel != nil {
 		fetchRequest["model"] = task.Properties.UpstreamModelName
 		if task.Properties.UpstreamModelName == "" {
 			fetchRequest["model"] = task.Properties.OriginModelName
@@ -693,6 +709,26 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 	}
 	if taskResult == nil {
 		return fmt.Errorf("task result is empty for task %s", task.TaskID)
+	}
+	if billing := task.PrivateData.BillingContext; billing != nil && billing.SecondPricing != nil && taskResult.Status == string(model.TaskStatusSuccess) {
+		// Only explicit echoes of request parameters are comparable. A result's
+		// playback duration or native frame dimensions are never billing input.
+		for _, prefix := range []string{"request", "request_parameters", "data.request", "data.request_parameters"} {
+			for _, field := range []string{"seconds", "duration", "resolution", "metadata.resolution"} {
+				v := gjson.GetBytes(responseBody, prefix+"."+field)
+				if !v.Exists() {
+					continue
+				}
+				matches := strings.ToLower(v.String()) == billing.SecondPricing.Resolution
+				if field == "seconds" || field == "duration" {
+					n, parseErr := strconv.Atoi(v.String())
+					matches = parseErr == nil && n == billing.SecondPricing.Seconds
+				}
+				if !matches {
+					billing.ReviewReason = "upstream request parameters conflict with the frozen video price"
+				}
+			}
+		}
 	}
 	if billing := task.PrivateData.BillingContext; billing != nil && billing.UpstreamPricing != nil && taskResult.Status == string(model.TaskStatusSuccess) {
 		_, finalQuota, clamp, priceErr := billing.UpstreamPricing.Calculate(taskResult.Usage)

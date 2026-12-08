@@ -12,30 +12,34 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/QuantumNous/new-api/setting/video_setting"
 	"github.com/QuantumNous/new-api/types"
 )
 
 type Pricing struct {
-	ModelName              string                  `json:"model_name"`
-	Description            string                  `json:"description,omitempty"`
-	Icon                   string                  `json:"icon,omitempty"`
-	Tags                   string                  `json:"tags,omitempty"`
-	VendorID               int                     `json:"vendor_id,omitempty"`
-	QuotaType              int                     `json:"quota_type"`
-	ModelRatio             float64                 `json:"model_ratio"`
-	ModelPrice             float64                 `json:"model_price"`
-	OwnerBy                string                  `json:"owner_by"`
-	CompletionRatio        float64                 `json:"completion_ratio"`
-	CacheRatio             *float64                `json:"cache_ratio,omitempty"`
-	CreateCacheRatio       *float64                `json:"create_cache_ratio,omitempty"`
-	ImageRatio             *float64                `json:"image_ratio,omitempty"`
-	AudioRatio             *float64                `json:"audio_ratio,omitempty"`
-	AudioCompletionRatio   *float64                `json:"audio_completion_ratio,omitempty"`
-	EnableGroup            []string                `json:"enable_groups"`
-	SupportedEndpointTypes []constant.EndpointType `json:"supported_endpoint_types"`
-	BillingMode            string                  `json:"billing_mode,omitempty"`
-	BillingExpr            string                  `json:"billing_expr,omitempty"`
-	PricingVersion         string                  `json:"pricing_version,omitempty"`
+	VideoProtocol          string                      `json:"video_protocol,omitempty"`
+	SecondPrices           map[string]float64          `json:"second_prices,omitempty"`
+	VideoCapabilities      *video_setting.Capabilities `json:"video_capabilities,omitempty"`
+	ModelName              string                      `json:"model_name"`
+	Description            string                      `json:"description,omitempty"`
+	Icon                   string                      `json:"icon,omitempty"`
+	Tags                   string                      `json:"tags,omitempty"`
+	VendorID               int                         `json:"vendor_id,omitempty"`
+	QuotaType              int                         `json:"quota_type"`
+	ModelRatio             float64                     `json:"model_ratio"`
+	ModelPrice             float64                     `json:"model_price"`
+	OwnerBy                string                      `json:"owner_by"`
+	CompletionRatio        float64                     `json:"completion_ratio"`
+	CacheRatio             *float64                    `json:"cache_ratio,omitempty"`
+	CreateCacheRatio       *float64                    `json:"create_cache_ratio,omitempty"`
+	ImageRatio             *float64                    `json:"image_ratio,omitempty"`
+	AudioRatio             *float64                    `json:"audio_ratio,omitempty"`
+	AudioCompletionRatio   *float64                    `json:"audio_completion_ratio,omitempty"`
+	EnableGroup            []string                    `json:"enable_groups"`
+	SupportedEndpointTypes []constant.EndpointType     `json:"supported_endpoint_types"`
+	BillingMode            string                      `json:"billing_mode,omitempty"`
+	BillingExpr            string                      `json:"billing_expr,omitempty"`
+	PricingVersion         string                      `json:"pricing_version,omitempty"`
 }
 
 type PricingVendor struct {
@@ -108,6 +112,9 @@ func GetModelSupportEndpointTypes(model string) []constant.EndpointType {
 }
 
 func getPricingEndpointTypesForAbility(ability AbilityWithChannel, advancedCustomConfigs map[int]*dto.AdvancedCustomConfig) []constant.EndpointType {
+	if _, ok := video_setting.Get(ability.Model); ok {
+		return []constant.EndpointType{constant.EndpointTypeOpenAIVideo}
+	}
 	if ability.ChannelType != constant.ChannelTypeAdvancedCustom {
 		return common.GetEndpointTypesByChannelType(ability.ChannelType, ability.Model)
 	}
@@ -404,6 +411,17 @@ func updatePricing() {
 			if expr, ok := billing_setting.GetBillingExpr(model); ok && strings.TrimSpace(expr) != "" {
 				pricing.BillingMode = billingMode
 				pricing.BillingExpr = expr
+			}
+		}
+		if video, ok := video_setting.Get(model); ok {
+			pricing.VideoCapabilities = &video.Capabilities
+			pricing.VideoProtocol = video.Protocol
+			if video.BillingMode == video_setting.BillingPerSecond {
+				pricing.BillingMode = video_setting.BillingPerSecond
+				pricing.BillingExpr = ""
+				pricing.QuotaType = 2
+				pricing.ModelPrice = 0
+				pricing.SecondPrices = video.SecondPrices
 			}
 		}
 		pricingMap = append(pricingMap, pricing)

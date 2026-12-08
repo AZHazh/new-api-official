@@ -16,6 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { isAxiosError } from 'axios'
+
 import { api, getFreshAuthHeaders } from '@/lib/api'
 
 import { normalizeVideoModel, normalizeVideoTask } from './lib/video-logic'
@@ -29,6 +31,11 @@ import type {
 type UnknownRecord = Record<string, unknown>
 
 export type VideoPriceEstimate = {
+  quote_token?: string
+  group?: string
+  pricing_version?: number
+  seconds?: number
+  reserved_amount?: number
   estimate_available: boolean
   amount?: number
   approximate: boolean
@@ -60,6 +67,18 @@ export async function estimateVideoGeneration(
   return {
     estimate_available: true,
     amount: quote.amount,
+    quote_token:
+      typeof quote.quote_token === 'string' ? quote.quote_token : undefined,
+    group: typeof quote.group === 'string' ? quote.group : undefined,
+    pricing_version:
+      typeof quote.pricing_version === 'number'
+        ? quote.pricing_version
+        : undefined,
+    seconds: typeof quote.seconds === 'number' ? quote.seconds : undefined,
+    reserved_amount:
+      typeof quote.reserved_amount === 'number'
+        ? quote.reserved_amount
+        : undefined,
     approximate: quote.approximate === true,
     ...(range && typeof range.low === 'number' && typeof range.high === 'number'
       ? { range: { low: range.low, high: range.high } }
@@ -171,7 +190,8 @@ export async function uploadVideoAsset(
   file: File,
   group: string | undefined,
   onProgress: (progress: number) => void,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  model?: string
 ): Promise<string> {
   let uploadFile: Blob = file
   let uploadFilename = file.name
@@ -215,7 +235,7 @@ export async function uploadVideoAsset(
   const body = new FormData()
   body.append('file', uploadFile, uploadFilename)
   const response = await api.post('/pg/files/upload', body, {
-    params: group ? { group } : undefined,
+    params: { ...(group ? { group } : {}), ...(model ? { model } : {}) },
     signal,
     skipErrorHandler: true,
     onUploadProgress: (event) => {
@@ -238,16 +258,34 @@ export async function uploadVideoAsset(
 }
 
 export async function submitVideoGeneration(
-  payload: VideoGenerationPayload
+  payload: VideoGenerationPayload,
+  quoteToken?: string
 ): Promise<VideoSubmissionResult> {
   // The video page can stay open longer than the short-lived dashboard access
   // token. Refresh it immediately before submitting so an expired token is
   // never used for the task-creation request.
   const headers = await getFreshAuthHeaders()
-  const response = await api.post('/pg/video/generations', payload, {
-    headers,
-    skipErrorHandler: true,
-  })
+  const response = await api
+    .post('/pg/video/generations', payload, {
+      headers: {
+        ...headers,
+        ...(quoteToken ? { 'X-Video-Price-Quote': quoteToken } : {}),
+      },
+      skipErrorHandler: true,
+    })
+    .catch((error: unknown) => {
+      if (
+        isAxiosError(error) &&
+        error.response?.headers['x-video-submission-status'] ===
+          'submit_pending'
+      ) {
+        const taskId = error.response.headers['x-task-id']
+        if (typeof taskId === 'string' && taskId) {
+          return { data: { id: taskId, status: 'SUBMIT_PENDING' } }
+        }
+      }
+      throw error
+    })
   const data = unwrapResponse(response.data)
   const record = isRecord(data) ? data : {}
   const nestedTask = isRecord(record.task) ? record.task : {}
@@ -271,7 +309,6 @@ export async function getVideoTasks(): Promise<VideoTaskPage> {
     params: {
       p: 1,
       page_size: 100,
-      platform: 61,
       actions: 'seedance_video,seedance_midjourney_video',
       start_timestamp: historyStartTimestamp,
     },

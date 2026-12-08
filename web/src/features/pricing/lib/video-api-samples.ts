@@ -16,6 +16,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import type { VideoDefinition } from '@/features/system-settings/models/video-model-config'
+
 export type VideoSampleLanguage =
   | 'curl'
   | 'python'
@@ -27,6 +29,7 @@ export type VideoSampleContext = {
   apiKeyEnv: string
   modelName: string
   endpointPath: string
+  videoCapabilities?: VideoDefinition['capabilities']
 }
 
 export type VideoApiProtocol =
@@ -63,6 +66,53 @@ function buildVideoRequestBody(
     model: context.modelName,
     prompt: 'A cinematic sunrise over a quiet mountain lake.',
   }
+  if (context.videoCapabilities) {
+    const caps = context.videoCapabilities
+    body.seconds = String(caps.defaults.duration)
+    if (!caps.prompt.supported) delete body.prompt
+    const metadata: Record<string, unknown> = {
+      resolution: caps.defaults.resolution,
+    }
+    if (caps.defaults.aspect_ratio) metadata.ratio = caps.defaults.aspect_ratio
+    if (caps.supports_audio && caps.defaults.generate_audio !== undefined) {
+      metadata.generate_audio = caps.defaults.generate_audio
+    }
+    if (
+      caps.supports_last_frame &&
+      caps.defaults.return_last_frame !== undefined
+    ) {
+      metadata.return_last_frame = caps.defaults.return_last_frame
+    }
+    for (const media of caps.media ?? []) {
+      if (!media.min_items) continue
+      const url = `https://example.com/reference.${{ image: 'png', video: 'mp4', audio: 'mp3' }[media.type]}`
+      const urls = Array.from({ length: media.min_items }, () => url)
+      if (media.field === 'images') body.images = urls
+      else if (media.field === 'metadata.content') {
+        const content = (metadata.content ?? []) as unknown[]
+        metadata.content = [
+          ...content,
+          ...urls.map((value) => ({
+            type: `${media.type}_url`,
+            [`${media.type}_url`]: { url: value },
+          })),
+        ]
+      } else {
+        metadata[media.field.replace('metadata.', '')] = media.field.endsWith(
+          '_urls'
+        )
+          ? urls
+          : url
+      }
+    }
+    for (const field of caps.advanced_fields ?? []) {
+      if (field.default_value !== undefined) {
+        metadata[field.path.replace('metadata.', '')] = field.default_value
+      }
+    }
+    body.metadata = metadata
+    return body
+  }
   if (protocol !== 'video-prompt-enhancer') return body
 
   body.seconds = '5'
@@ -78,7 +128,9 @@ export function buildVideoSample(
   language: VideoSampleLanguage,
   context: VideoSampleContext
 ): string {
-  const protocol = getVideoApiProtocol(context.modelName)
+  const protocol = context.videoCapabilities
+    ? 'video-output'
+    : getVideoApiProtocol(context.modelName)
   let submitPath = context.endpointPath || '/v1/videos'
   let queryPath = '/v1/videos'
   if (protocol === 'video-prompt-enhancer') {
@@ -123,9 +175,10 @@ export function buildVideoSample(
     }
     return [
       'import requests',
+      'import json',
       '',
       'headers = {"Authorization": "Bearer <YOUR_API_KEY>"}',
-      `created = requests.post("${submitUrl}", json=${JSON.stringify(body)}, headers=headers)`,
+      `created = requests.post("${submitUrl}", json=json.loads(${JSON.stringify(JSON.stringify(body))}), headers=headers)`,
       'created.raise_for_status()',
       'task = created.json()',
       taskId,

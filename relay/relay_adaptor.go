@@ -4,6 +4,7 @@ import (
 	"strconv"
 
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/relay/channel/advancedcustom"
 	"github.com/QuantumNous/new-api/relay/channel/ali"
@@ -174,4 +175,15 @@ func GetTaskAdaptor(platform constant.TaskPlatform) channel.TaskAdaptor {
 		}
 	}
 	return nil
+}
+
+// GetTaskAdaptorForTask preserves the protocol captured when a task was created.
+func GetTaskAdaptorForTask(task *model.Task) channel.TaskAdaptor {
+	if task == nil {
+		return nil
+	}
+	if task.PrivateData.VideoModel != nil {
+		return &seedance.TaskAdaptor{}
+	}
+	return GetTaskAdaptor(task.Platform)
 }

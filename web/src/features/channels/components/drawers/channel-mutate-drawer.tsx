@@ -81,6 +81,7 @@ import {
 } from '@/components/ui/form'
 import { IconBadge, type IconBadgeTone } from '@/components/ui/icon-badge'
 import { Input } from '@/components/ui/input'
+import { NativeSelect } from '@/components/ui/native-select'
 import {
   Select,
   SelectContent,
@@ -286,6 +287,8 @@ const SENSITIVE_FORM_FIELDS = [
   'force_format',
   'thinking_to_content',
   'proxy',
+  'video_protocol',
+  'video_model_protocols',
   'http_protocol',
   'http2_connection_shards',
   'pass_through_body_enabled',
@@ -329,6 +332,8 @@ function hasConfiguredOverrideValue(value: unknown): boolean {
 
 function hasAdvancedSettingsValues(values: ChannelFormValues): boolean {
   return Boolean(
+    values.video_protocol ||
+    hasConfiguredOverrideValue(values.video_model_protocols) ||
     hasConfiguredOverrideValue(values.param_override) ||
     hasConfiguredOverrideValue(values.header_override) ||
     values.advanced_custom?.trim() ||
@@ -3625,6 +3630,14 @@ export function ChannelMutateDrawer({
                                 <FormItem className='space-y-3'>
                                   <div className='space-y-1'>
                                     <FormLabel>{t('Groups *')}</FormLabel>
+                                    <a
+                                      href='/system-settings/billing/group-pricing'
+                                      target='_blank'
+                                      rel='noreferrer'
+                                      className='text-primary ml-3 text-xs underline'
+                                    >
+                                      {t('Manage groups')}
+                                    </a>
                                     <FormDescription>
                                       {t(FIELD_DESCRIPTIONS.GROUP)}
                                     </FormDescription>
@@ -4236,6 +4249,55 @@ export function ChannelMutateDrawer({
                               )}
                             />
 
+                            <FormField
+                              control={form.control}
+                              name='video_protocol'
+                              render={({ field }) => (
+                                <FormItem>
+                                  <FormLabel>
+                                    {t('Default video protocol')}
+                                  </FormLabel>
+                                  <FormControl>
+                                    <NativeSelect {...field}>
+                                      <option value=''>
+                                        {t('Use model configuration')}
+                                      </option>
+                                      <option value='videos'>/v1/videos</option>
+                                      <option value='legacy_video'>
+                                        /v1/video/generations
+                                      </option>
+                                      <option value='minimax_native'>
+                                        MiniMax /v1/video_generation
+                                      </option>
+                                    </NativeSelect>
+                                  </FormControl>
+                                  <FormMessage />
+                                </FormItem>
+                              )}
+                            />
+                            <FormField
+                              control={form.control}
+                              name='video_model_protocols'
+                              render={({ field }) => (
+                                <FormItem>
+                                  <FormLabel>
+                                    {t('Video protocol overrides')}
+                                  </FormLabel>
+                                  <FormControl>
+                                    <JsonCodeEditor
+                                      value={field.value || '{}'}
+                                      onChange={field.onChange}
+                                    />
+                                  </FormControl>
+                                  <FormDescription>
+                                    {t(
+                                      'Map public or upstream model names to video protocols.'
+                                    )}
+                                  </FormDescription>
+                                  <FormMessage />
+                                </FormItem>
+                              )}
+                            />
                             <FormField
                               control={form.control}
                               name='http_protocol'

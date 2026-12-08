@@ -285,6 +285,7 @@ export interface MidjourneyLog {
 // ============================================================================
 
 export interface TaskLog {
+  billing?: import('@/features/video-generation/types').VideoTask['billing']
   id: number
   user_id: number
   username?: string

@@ -114,7 +114,7 @@ func validateVideoRequest(c *gin.Context, info *relaycommon.RelayInfo, body []by
 	if mappingErr != nil {
 		return service.TaskErrorWrapperLocal(mappingErr, "invalid_model_mapping", http.StatusBadRequest)
 	}
-	capability, ok := CapabilityForModel(validationModel)
+	capability, ok := ResolveChannelVideoCapability(req.Model, validationModel, info.ChannelSetting)
 	if !ok || capability.Protocol == ProtocolMidjourneyVideo {
 		return localTaskError(fmt.Sprintf("unsupported Seedance video model %q", req.Model), "unsupported_model")
 	}
@@ -132,6 +132,7 @@ func validateVideoRequest(c *gin.Context, info *relaycommon.RelayInfo, body []by
 		info.Action = ActionVideo
 	}
 	parsed := parsedTaskRequest{Video: &req, Capability: capability, MetaFields: metaFields}
+	info.VideoModel = capability.Configured
 	c.Set(requestContextKey, parsed)
 	c.Set(capabilityContextKey, capability)
 	c.Set(metadataFieldsKey, metaFields)
@@ -218,6 +219,9 @@ func normalizeVideoRequest(req *VideoRequest) error {
 }
 
 func validateModelRequest(req *VideoRequest, capability ModelCapability, metaFields map[string]struct{}) error {
+	if capability.Configured != nil {
+		return validateConfiguredVideoRequest(req, *capability.Configured, metaFields)
+	}
 	prompt := ""
 	if req.Prompt != nil {
 		prompt = *req.Prompt

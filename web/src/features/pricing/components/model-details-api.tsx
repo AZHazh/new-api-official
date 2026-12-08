@@ -76,6 +76,7 @@ const LANG_HIGHLIGHT: Record<Lang, BundledLanguage> = {
 }
 
 type SampleContext = {
+  videoCapabilities?: PricingModel['video_capabilities']
   baseUrl: string
   apiKeyEnv: string
   modelName: string
@@ -491,6 +492,7 @@ function CodeSamplesSection(props: {
   }
 
   const code = buildSample(lang, activeEndpoint.type, {
+    videoCapabilities: props.model.video_capabilities,
     baseUrl,
     apiKeyEnv: 'NEW_API_KEY',
     modelName: props.model.model_name || '',

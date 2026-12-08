@@ -98,7 +98,13 @@ export function UpstreamRatioSyncTable({
         key: model,
         model,
         ratioTypes,
-        billingConflict: hasPrice && hasOtherRatio,
+        billingConflict:
+          [
+            hasPrice,
+            hasOtherRatio,
+            'billing_expr' in ratioTypes,
+            'video_models' in ratioTypes,
+          ].filter(Boolean).length > 1,
       }
     })
   }, [differences])

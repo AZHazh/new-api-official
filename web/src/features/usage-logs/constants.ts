@@ -196,6 +196,7 @@ export const TASK_ACTIONS = {
 export const TASK_STATUS = {
   NOT_START: 'NOT_START', // 未启动
   SUBMITTING: 'SUBMITTING',
+  SUBMIT_PENDING: 'SUBMIT_PENDING',
   SUBMIT_UNKNOWN: 'SUBMIT_UNKNOWN',
   SUBMITTED: 'SUBMITTED', // 队列中
   IN_PROGRESS: 'IN_PROGRESS', // 执行中
@@ -327,6 +328,10 @@ export const TASK_STATUS_MAPPINGS: Record<string, StatusMapping> = {
   [TASK_STATUS.SUCCESS]: { label: 'Success', variant: 'green' },
   [TASK_STATUS.NOT_START]: { label: 'Not Started', variant: 'neutral' },
   [TASK_STATUS.SUBMITTING]: { label: 'Submitting', variant: 'yellow' },
+  [TASK_STATUS.SUBMIT_PENDING]: {
+    label: 'Submission confirmation pending',
+    variant: 'yellow',
+  },
   [TASK_STATUS.SUBMIT_UNKNOWN]: {
     label: 'Submission uncertain',
     variant: 'amber',

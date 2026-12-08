@@ -14,18 +14,9 @@ func GetUnfinishedSeedanceTasksForChannels(channelIDs []int) ([]*Task, error) {
 	if len(channelIDs) == 0 {
 		return []*Task{}, nil
 	}
-	var seedanceChannelIDs []int
-	if err := DB.Model(&Channel{}).
-		Where("id IN ? AND type = ?", channelIDs, constant.ChannelTypeSeedance).
-		Pluck("id", &seedanceChannelIDs).Error; err != nil {
-		return nil, err
-	}
-	if len(seedanceChannelIDs) == 0 {
-		return []*Task{}, nil
-	}
-
 	var tasks []*Task
-	err := DB.Where("channel_id IN ?", seedanceChannelIDs).
+	err := DB.Where("channel_id IN ?", channelIDs).
+		Where("platform = ? OR billing_status <> ?", constant.TaskPlatformSeedance, "").
 		Where(
 			"status NOT IN ? OR (status = ? AND billing_status IN ?)",
 			[]TaskStatus{TaskStatusFailure, TaskStatusSuccess},

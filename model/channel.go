@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/setting/video_setting"
 
 	"github.com/samber/lo"
 	"gorm.io/gorm"
@@ -432,20 +433,11 @@ func seedanceChannelIDsWithUnfinishedTasks(db *gorm.DB, channelIDs []int) ([]int
 		return nil, nil
 	}
 
-	var seedanceChannelIDs []int
-	if err := db.Model(&Channel{}).
-		Where("id IN ? AND type = ?", channelIDs, constant.ChannelTypeSeedance).
-		Pluck("id", &seedanceChannelIDs).Error; err != nil {
-		return nil, err
-	}
-	if len(seedanceChannelIDs) == 0 {
-		return nil, nil
-	}
-
 	var unfinishedChannelIDs []int
 	if err := db.Model(&Task{}).
 		Distinct("channel_id").
-		Where("channel_id IN ?", seedanceChannelIDs).
+		Where("channel_id IN ?", channelIDs).
+		Where("platform = ? OR billing_status <> ?", constant.TaskPlatformSeedance, "").
 		Where(
 			"status NOT IN ? OR (status = ? AND billing_status IN ?)",
 			[]TaskStatus{TaskStatusFailure, TaskStatusSuccess},
@@ -1203,6 +1195,24 @@ func GetEnabledChannelsByType(channelType int) ([]*Channel, error) {
 	err := DB.Where("type = ? AND status = ?", channelType, common.ChannelStatusEnabled).
 		Order("priority DESC, id ASC").
 		Find(&channels).Error
+	return channels, err
+}
+
+// GetEnabledVideoUploadChannels includes configured video providers while
+// preserving the built-in Seedance upload path for existing models.
+func GetEnabledVideoUploadChannels() ([]*Channel, error) {
+	names := make([]string, 0)
+	for name := range video_setting.Snapshot().Models {
+		names = append(names, name)
+	}
+	if len(names) == 0 {
+		return GetEnabledChannelsByType(constant.ChannelTypeSeedance)
+	}
+	var channels []*Channel
+	configured := DB.Model(&Ability{}).Select("channel_id").Where("model IN ? AND enabled = ?", names, true)
+	err := DB.Where("status = ?", common.ChannelStatusEnabled).
+		Where("type = ? OR id IN (?)", constant.ChannelTypeSeedance, configured).
+		Order("priority DESC, id ASC").Find(&channels).Error
 	return channels, err
 }
 

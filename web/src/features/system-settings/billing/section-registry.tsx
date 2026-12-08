@@ -37,6 +37,7 @@ const getModelDefaults = (settings: BillingSettings) => ({
   AudioCompletionRatio: settings.AudioCompletionRatio,
   ExposeRatioEnabled: settings.ExposeRatioEnabled,
   BillingMode: settings['billing_setting.billing_mode'],
+  VideoModels: settings['video_setting.models'] || '{"version":0,"models":{}}',
   BillingExpr: settings['billing_setting.billing_expr'],
 })
 

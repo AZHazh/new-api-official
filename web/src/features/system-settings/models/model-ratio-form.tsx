@@ -58,6 +58,7 @@ type ModelFormValues = {
   AudioCompletionRatio: string
   ExposeRatioEnabled: boolean
   BillingMode: string
+  VideoModels: string
   BillingExpr: string
 }
 
@@ -72,6 +73,7 @@ type ModelRatioFormProps = {
 }
 
 type ModelJsonFieldName =
+  | 'VideoModels'
   | 'ModelPrice'
   | 'ModelRatio'
   | 'CacheRatio'
@@ -86,6 +88,12 @@ const modelJsonFields: Array<{
   labelKey: string
   descriptionKey: string
 }> = [
+  {
+    name: 'VideoModels',
+    labelKey: 'Video model configuration',
+    descriptionKey:
+      'Versioned video capabilities and per-resolution prices. Export this JSON to preserve video settings.',
+  },
   {
     name: 'ModelPrice',
     labelKey: 'Model fixed pricing',
@@ -275,6 +283,8 @@ export const ModelRatioForm = memo(function ModelRatioForm({
               savedAudioCompletionRatio={savedValues.AudioCompletionRatio}
               savedBillingMode={savedValues.BillingMode}
               savedBillingExpr={savedValues.BillingExpr}
+              savedVideoModels={savedValues.VideoModels}
+              videoModels={form.watch('VideoModels')}
               modelPrice={form.watch('ModelPrice')}
               modelRatio={form.watch('ModelRatio')}
               cacheRatio={form.watch('CacheRatio')}
@@ -298,6 +308,7 @@ export const ModelRatioForm = memo(function ModelRatioForm({
                 const fieldMap: Record<string, keyof ModelFormValues> = {
                   'billing_setting.billing_mode': 'BillingMode',
                   'billing_setting.billing_expr': 'BillingExpr',
+                  'video_setting.models': 'VideoModels',
                 }
                 const formField =
                   fieldMap[field] || (field as keyof ModelFormValues)

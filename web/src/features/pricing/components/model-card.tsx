@@ -35,6 +35,7 @@ import { formatPrice, formatRequestPrice } from '../lib/price'
 import type { PricingModel, TokenUnit } from '../types'
 import { ModelBillingModeBadge } from './model-billing-mode-badge'
 import { ModelPerfBadge, type ModelPerfBadgeData } from './model-perf-badge'
+import { SecondPriceSummary } from './second-pricing'
 
 export interface ModelCardProps {
   model: PricingModel
@@ -92,7 +93,17 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
   }
 
   let priceSummary: ReactNode
-  if (dynamicSummary) {
+  if (props.model.billing_mode === 'per_second') {
+    priceSummary = (
+      <SecondPriceSummary
+        model={props.model}
+        selectedGroup={props.selectedGroup}
+        showRechargePrice={showRechargePrice}
+        priceRate={priceRate}
+        exchangeRate={usdExchangeRate}
+      />
+    )
+  } else if (dynamicSummary) {
     if (dynamicSummary.isSpecialExpression) {
       priceSummary = (
         <span className='min-w-0'>
@@ -264,7 +275,9 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
             </span>
           ))}
           <span className='text-muted-foreground/50 text-xs'>
-            {tokenUnitLabel}
+            {props.model.billing_mode === 'per_second'
+              ? t('Per-second')
+              : tokenUnitLabel}
           </span>
           {hiddenCount > 0 && (
             <span className='text-muted-foreground/40 text-xs'>
