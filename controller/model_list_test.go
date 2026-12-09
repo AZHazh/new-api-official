@@ -16,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/QuantumNous/new-api/setting/video_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
@@ -319,6 +320,67 @@ func TestListModelsIncludesTieredBillingModel(t *testing.T) {
 	require.True(t, ok)
 	require.Empty(t, missingExprPricing.BillingMode)
 	require.Empty(t, missingExprPricing.BillingExpr)
+}
+
+func TestListModelsIncludesPerSecondVideoAllowedByToken(t *testing.T) {
+	withSelfUseModeDisabled(t)
+	db := setupModelListControllerTestDB(t)
+	const videoModel = "minimax-h3-comfyui-max-10020"
+	const unpricedModel = "zz-unpriced-video-directory-model"
+	require.NoError(t, db.Create(&model.User{
+		Id:       1001,
+		Username: "video-directory-user",
+		Group:    "default",
+		Status:   common.UserStatusEnabled,
+	}).Error)
+	require.NoError(t, db.Create(&[]model.Ability{
+		{Group: "default", Model: videoModel, ChannelId: 1, Enabled: true},
+		{Group: "default", Model: unpricedModel, ChannelId: 1, Enabled: true},
+	}).Error)
+
+	var definition video_setting.Model
+	require.NoError(t, common.UnmarshalJsonStr(`{
+		"protocol": "videos",
+		"billing_mode": "per_second",
+		"second_prices": {"768p": 0.2},
+		"capabilities": {
+			"prompt": {"supported": true},
+			"durations": {"supported": true, "values": [5]},
+			"resolutions": ["768p"],
+			"defaults": {"duration": 5, "resolution": "768p"}
+		}
+	}`, &definition))
+	previous := video_setting.Snapshot()
+	t.Cleanup(func() {
+		previous.Version = video_setting.Snapshot().Version + 1
+		raw, err := common.Marshal(previous)
+		require.NoError(t, err)
+		require.NoError(t, video_setting.Load(string(raw)))
+	})
+	raw, err := common.Marshal(video_setting.Catalog{
+		Version: previous.Version + 1,
+		Models:  map[string]video_setting.Model{videoModel: definition},
+	})
+	require.NoError(t, err)
+	require.NoError(t, video_setting.Load(string(raw)))
+
+	listModels := func(group string, allowedModels map[string]bool) map[string]struct{} {
+		recorder := httptest.NewRecorder()
+		ctx, _ := gin.CreateTestContext(recorder)
+		ctx.Request = httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+		ctx.Set("id", 1001)
+		common.SetContextKey(ctx, constant.ContextKeyTokenGroup, group)
+		common.SetContextKey(ctx, constant.ContextKeyTokenModelLimitEnabled, allowedModels != nil)
+		common.SetContextKey(ctx, constant.ContextKeyTokenModelLimit, allowedModels)
+		ListModels(ctx, constant.ChannelTypeOpenAI)
+		return decodeListModelsResponse(t, recorder)
+	}
+	ids := listModels("default", nil)
+	assert.Contains(t, ids, videoModel)
+	assert.NotContains(t, ids, unpricedModel)
+	assert.Contains(t, listModels("default", map[string]bool{videoModel: true}), videoModel)
+	assert.NotContains(t, listModels("default", map[string]bool{unpricedModel: true}), videoModel)
+	assert.NotContains(t, listModels("other", nil), videoModel)
 }
 
 func TestListModelsUsesAdvancedCustomEndpointTypesFromPricingCache(t *testing.T) {
