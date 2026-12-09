@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -20,9 +21,11 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 
 	"github.com/QuantumNous/new-api/model"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/QuantumNous/new-api/setting/video_setting"
 	"github.com/samber/lo"
 
 	"github.com/gin-gonic/gin"
@@ -58,7 +61,7 @@ func valuesEqual(a, b interface{}) bool {
 	if aok && bok {
 		return nearlyEqual(af, bf)
 	}
-	return a == b
+	return reflect.DeepEqual(a, b)
 }
 
 var pricingSyncFields = []string{
@@ -72,6 +75,7 @@ var pricingSyncFields = []string{
 	"model_price",
 	billing_setting.BillingModeField,
 	billing_setting.BillingExprField,
+	"video_models",
 }
 
 var numericPricingSyncFields = map[string]bool{
@@ -123,6 +127,20 @@ func asFloat64(value any) (float64, bool) {
 }
 
 func normalizeSyncValue(field string, value any) any {
+	if field == "video_models" {
+		var definition video_setting.Model
+		var raw []byte
+		if text, ok := value.(string); ok {
+			raw = []byte(text)
+		} else {
+			raw, _ = common.Marshal(value)
+		}
+		if common.Unmarshal(raw, &definition) != nil || definition.BillingMode != video_setting.BillingPerSecond || video_setting.ValidateModel(definition, relaycommon.MaxTaskDurationSeconds) != nil {
+			return nil
+		}
+		canonical, _ := common.Marshal(definition)
+		return string(canonical)
+	}
 	if numericPricingSyncFields[field] {
 		if parsed, ok := asFloat64(value); ok {
 			return parsed
@@ -379,18 +397,21 @@ func FetchUpstreamRatios(c *gin.Context) {
 
 			// 如果不是 type1，则尝试按 type2 (/api/pricing) 解析
 			var pricingItems []struct {
-				ModelName            string   `json:"model_name"`
-				QuotaType            int      `json:"quota_type"`
-				ModelRatio           float64  `json:"model_ratio"`
-				ModelPrice           float64  `json:"model_price"`
-				CompletionRatio      float64  `json:"completion_ratio"`
-				CacheRatio           *float64 `json:"cache_ratio"`
-				CreateCacheRatio     *float64 `json:"create_cache_ratio"`
-				ImageRatio           *float64 `json:"image_ratio"`
-				AudioRatio           *float64 `json:"audio_ratio"`
-				AudioCompletionRatio *float64 `json:"audio_completion_ratio"`
-				BillingMode          string   `json:"billing_mode"`
-				BillingExpr          string   `json:"billing_expr"`
+				VideoProtocol        string                      `json:"video_protocol"`
+				VideoCapabilities    *video_setting.Capabilities `json:"video_capabilities"`
+				SecondPrices         map[string]float64          `json:"second_prices"`
+				ModelName            string                      `json:"model_name"`
+				QuotaType            int                         `json:"quota_type"`
+				ModelRatio           float64                     `json:"model_ratio"`
+				ModelPrice           float64                     `json:"model_price"`
+				CompletionRatio      float64                     `json:"completion_ratio"`
+				CacheRatio           *float64                    `json:"cache_ratio"`
+				CreateCacheRatio     *float64                    `json:"create_cache_ratio"`
+				ImageRatio           *float64                    `json:"image_ratio"`
+				AudioRatio           *float64                    `json:"audio_ratio"`
+				AudioCompletionRatio *float64                    `json:"audio_completion_ratio"`
+				BillingMode          string                      `json:"billing_mode"`
+				BillingExpr          string                      `json:"billing_expr"`
 			}
 			if err := common.Unmarshal(body.Data, &pricingItems); err != nil {
 				logger.LogWarn(c.Request.Context(), "unrecognized data format from "+chItem.Name+": "+err.Error())
@@ -408,9 +429,20 @@ func FetchUpstreamRatios(c *gin.Context) {
 			modelPriceMap := make(map[string]float64)
 			billingModeMap := make(map[string]string)
 			billingExprMap := make(map[string]string)
+			videoModels := make(map[string]string)
 
 			for _, item := range pricingItems {
 				if item.ModelName == "" {
+					continue
+				}
+				if item.QuotaType == 2 || item.BillingMode == video_setting.BillingPerSecond {
+					if item.VideoCapabilities != nil {
+						definition := video_setting.Model{Protocol: item.VideoProtocol, Capabilities: *item.VideoCapabilities, BillingMode: video_setting.BillingPerSecond, SecondPrices: item.SecondPrices}
+						if video_setting.ValidateModel(definition, relaycommon.MaxTaskDurationSeconds) == nil {
+							raw, _ := common.Marshal(definition)
+							videoModels[item.ModelName] = string(raw)
+						}
+					}
 					continue
 				}
 				if item.BillingMode == billing_setting.BillingModeTieredExpr && strings.TrimSpace(item.BillingExpr) != "" {
@@ -442,6 +474,9 @@ func FetchUpstreamRatios(c *gin.Context) {
 			}
 
 			converted := make(map[string]any)
+			if len(videoModels) > 0 {
+				converted["video_models"] = videoModels
+			}
 
 			if len(modelRatioMap) > 0 {
 				ratioAny := make(map[string]any, len(modelRatioMap))

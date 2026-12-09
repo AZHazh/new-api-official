@@ -42,6 +42,7 @@ import {
 } from '../lib/price'
 import type { PricingModel, TokenUnit } from '../types'
 import { ModelBillingModeBadge } from './model-billing-mode-badge'
+import { SecondPriceSummary } from './second-pricing'
 
 // ----------------------------------------------------------------------------
 // Pricing Table Columns
@@ -114,6 +115,17 @@ export function usePricingColumns(
       ),
       cell: ({ row }) => {
         const model = row.original
+        if (model.billing_mode === 'per_second') {
+          return (
+            <SecondPriceSummary
+              model={model}
+              selectedGroup={selectedGroup}
+              showRechargePrice={showRechargePrice}
+              priceRate={priceRate}
+              exchangeRate={usdExchangeRate}
+            />
+          )
+        }
         const dynamicSummary = getDynamicPricingSummary(model, {
           tokenUnit,
           showRechargePrice,

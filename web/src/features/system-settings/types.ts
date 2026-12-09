@@ -217,6 +217,7 @@ export type ModelSettings = {
   AudioCompletionRatio: string
   ExposeRatioEnabled: boolean
   'billing_setting.billing_mode': string
+  'video_setting.models'?: string
   'billing_setting.billing_expr': string
   'tool_price_setting.prices': string
   TopupGroupRatio: string
@@ -272,6 +273,7 @@ export type BillingSettings = {
   AudioCompletionRatio: string
   ExposeRatioEnabled: boolean
   'billing_setting.billing_mode': string
+  'video_setting.models'?: string
   'billing_setting.billing_expr': string
   'tool_price_setting.prices': string
   TopupGroupRatio: string
@@ -394,6 +396,7 @@ export type UpstreamChannel = {
 }
 
 export type RatioType =
+  | 'video_models'
   | 'model_ratio'
   | 'completion_ratio'
   | 'cache_ratio'

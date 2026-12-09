@@ -80,6 +80,8 @@ export type Channel = z.infer<typeof channelSchema>
 // ============================================================================
 
 export interface ChannelSettings {
+  video_protocol?: string
+  video_model_protocols?: Record<string, string>
   force_format?: boolean
   thinking_to_content?: boolean
   proxy?: string

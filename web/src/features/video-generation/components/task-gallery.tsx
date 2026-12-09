@@ -41,12 +41,12 @@ import {
 } from '@/components/ui/empty'
 import { Progress } from '@/components/ui/progress'
 import { Skeleton } from '@/components/ui/skeleton'
-import { toIntlLocale } from '@/i18n/languages'
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
+import { toIntlLocale } from '@/i18n/languages'
 
 import { videoDownloadUrl } from '../lib/video-logic'
 import {
@@ -54,6 +54,7 @@ import {
   videoTaskStatusVariant,
 } from '../lib/video-task-presentation'
 import type { VideoTask } from '../types'
+import { VideoBillingInfo } from './video-billing-info'
 
 function TaskAction(props: {
   label: string
@@ -191,6 +192,11 @@ function VideoTaskCard(props: {
           onClick={() => props.onHide(props.task.id)}
         />
       </div>
+      {props.task.billing && (
+        <div className='border-t px-3 py-2'>
+          <VideoBillingInfo billing={props.task.billing} />
+        </div>
+      )}
     </article>
   )
 }

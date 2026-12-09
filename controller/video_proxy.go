@@ -190,7 +190,7 @@ func VideoProxy(c *gin.Context) {
 			c.Status(http.StatusRequestedRangeNotSatisfiable)
 			return
 		}
-		if channel.Type == constant.ChannelTypeSeedance &&
+		if (channel.Type == constant.ChannelTypeSeedance || task.PrivateData.VideoModel != nil) &&
 			(resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusGone) {
 			videoProxyError(c, http.StatusGone, "video_expired", "Video result has expired")
 			return

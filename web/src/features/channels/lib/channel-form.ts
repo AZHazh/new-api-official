@@ -257,6 +257,25 @@ export const channelFormSchema = z
       .string()
       .optional()
       .refine(isOptionalProxyURL, ERROR_MESSAGES.INVALID_PROXY),
+    video_protocol: z.string().optional(),
+    video_model_protocols: z
+      .string()
+      .optional()
+      .refine((raw) => {
+        try {
+          const value = JSON.parse(raw || '{}')
+          return (
+            value &&
+            typeof value === 'object' &&
+            !Array.isArray(value) &&
+            Object.values(value).every((v) =>
+              ['videos', 'legacy_video', 'minimax_native'].includes(String(v))
+            )
+          )
+        } catch {
+          return false
+        }
+      }, 'Invalid video protocol overrides'),
     http_protocol: z.enum(['auto', 'http1']).optional(),
     http2_connection_shards: z.number().int().optional(),
     pass_through_body_enabled: z.boolean().optional(),
@@ -448,6 +467,8 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   force_format: false,
   thinking_to_content: false,
   proxy: '',
+  video_protocol: '',
+  video_model_protocols: '{}',
   http_protocol: HTTP_PROTOCOL_AUTO,
   http2_connection_shards: 1,
   pass_through_body_enabled: false,
@@ -488,6 +509,8 @@ export function transformChannelToFormDefaults(
     force_format: false,
     thinking_to_content: false,
     proxy: '',
+    video_protocol: '',
+    video_model_protocols: '{}',
     http_protocol: HTTP_PROTOCOL_AUTO as 'auto' | 'http1',
     http2_connection_shards: 1,
     pass_through_body_enabled: false,
@@ -506,6 +529,10 @@ export function transformChannelToFormDefaults(
         force_format: parsed.force_format || false,
         thinking_to_content: parsed.thinking_to_content || false,
         proxy: parsed.proxy || '',
+        video_protocol: parsed.video_protocol || '',
+        video_model_protocols: JSON.stringify(
+          parsed.video_model_protocols || {}
+        ),
         http_protocol: protocol,
         http2_connection_shards: protocol === HTTP_PROTOCOL_HTTP1 ? 1 : shards,
         pass_through_body_enabled: parsed.pass_through_body_enabled || false,
@@ -630,6 +657,13 @@ export function buildSettingJSON(formData: ChannelFormValues): string {
     system_prompt_override: formData.system_prompt_override || false,
   }
 
+  if (formData.video_protocol) {
+    settingObj.video_protocol = formData.video_protocol
+  }
+  const videoProtocols = JSON.parse(formData.video_model_protocols || '{}')
+  if (Object.keys(videoProtocols).length) {
+    settingObj.video_model_protocols = videoProtocols
+  }
   const protocol = normalizeHttpProtocol(formData.http_protocol)
   const shards =
     protocol === HTTP_PROTOCOL_HTTP1

@@ -42,6 +42,11 @@ import {
   normalizeJsonString,
   validateJsonString,
 } from './utils'
+import {
+  EMPTY_VIDEO_CATALOG,
+  parseVideoCatalog,
+  savePricingOptions,
+} from './video-model-config'
 
 type Translate = (key: string, options?: Record<string, unknown>) => string
 
@@ -116,6 +121,7 @@ const createModelSchema = (t: Translate) =>
     AudioCompletionRatio: createJsonStringField(t),
     ExposeRatioEnabled: z.boolean(),
     BillingMode: createJsonStringField(t),
+    VideoModels: z.string(),
     BillingExpr: createJsonStringField(t),
   })
 
@@ -146,7 +152,7 @@ type RatioTabId =
   | 'upstream-sync'
 
 type RatioSettingsCardProps = {
-  modelDefaults: ModelFormValues
+  modelDefaults: Omit<ModelFormValues, 'VideoModels'> & { VideoModels?: string }
   groupDefaults: GroupFormValues
   toolPricesDefault: string
   titleKey?: string
@@ -194,6 +200,7 @@ export function RatioSettingsCard({
     ),
     ExposeRatioEnabled: modelDefaults.ExposeRatioEnabled,
     BillingMode: normalizeJsonString(modelDefaults.BillingMode),
+    VideoModels: modelDefaults.VideoModels || EMPTY_VIDEO_CATALOG,
     BillingExpr: normalizeJsonString(modelDefaults.BillingExpr),
   })
   const [savedModelValues, setSavedModelValues] = useState(
@@ -231,6 +238,7 @@ export function RatioSettingsCard({
         modelDefaults.AudioCompletionRatio
       ),
       BillingMode: formatJsonForTextarea(modelDefaults.BillingMode),
+      VideoModels: modelDefaults.VideoModels || EMPTY_VIDEO_CATALOG,
       BillingExpr: formatJsonForTextarea(modelDefaults.BillingExpr),
     },
   })
@@ -265,6 +273,7 @@ export function RatioSettingsCard({
       ),
       ExposeRatioEnabled: modelDefaults.ExposeRatioEnabled,
       BillingMode: normalizeJsonString(modelDefaults.BillingMode),
+      VideoModels: modelDefaults.VideoModels || EMPTY_VIDEO_CATALOG,
       BillingExpr: normalizeJsonString(modelDefaults.BillingExpr),
     }
     setSavedModelValues(modelNormalizedDefaults.current)
@@ -282,6 +291,7 @@ export function RatioSettingsCard({
         modelDefaults.AudioCompletionRatio
       ),
       BillingMode: formatJsonForTextarea(modelDefaults.BillingMode),
+      VideoModels: modelDefaults.VideoModels || EMPTY_VIDEO_CATALOG,
       BillingExpr: formatJsonForTextarea(modelDefaults.BillingExpr),
     })
   }, [modelDefaults, modelForm])
@@ -326,11 +336,13 @@ export function RatioSettingsCard({
         AudioCompletionRatio: normalizeJsonString(values.AudioCompletionRatio),
         ExposeRatioEnabled: values.ExposeRatioEnabled,
         BillingMode: normalizeJsonString(values.BillingMode),
+        VideoModels: JSON.stringify(parseVideoCatalog(values.VideoModels)),
         BillingExpr: normalizeJsonString(values.BillingExpr),
       }
 
       const apiKeyMap: Record<string, string> = {
         BillingMode: 'billing_setting.billing_mode',
+        VideoModels: 'video_setting.models',
         BillingExpr: 'billing_setting.billing_expr',
       }
 
@@ -345,16 +357,32 @@ export function RatioSettingsCard({
         return
       }
 
-      for (const key of updates) {
-        const apiKey = apiKeyMap[key as string] || (key as string)
-        await updateOption.mutateAsync({ key: apiKey, value: normalized[key] })
+      await savePricingOptions(
+        Object.fromEntries(
+          updates.map((key) => [apiKeyMap[key] || key, String(normalized[key])])
+        )
+      )
+      if (updates.includes('VideoModels')) {
+        const catalog = parseVideoCatalog(normalized.VideoModels)
+        catalog.version += 1
+        normalized.VideoModels = JSON.stringify(catalog)
+        modelForm.setValue('VideoModels', normalized.VideoModels)
       }
+      await queryClient.invalidateQueries({ queryKey: ['system-options'] })
+      await queryClient.invalidateQueries({ queryKey: ['video-model-config'] })
+      await queryClient.invalidateQueries({ queryKey: ['pricing'] })
 
       modelNormalizedDefaults.current = normalized
       setSavedModelValues(normalized)
     },
-    [t, updateOption]
+    [t, queryClient, modelForm]
   )
+
+  const saveModelMutation = useMutation({
+    mutationFn: saveModelRatios,
+    onSuccess: () => toast.success(t('Settings saved')),
+    onError: (error) => toast.error(error.message),
+  })
 
   const saveGroupRatios = useCallback(
     async (values: GroupFormValues) => {
@@ -425,9 +453,11 @@ export function RatioSettingsCard({
         <ModelRatioForm
           form={modelForm}
           savedValues={savedModelValues}
-          onSave={saveModelRatios}
+          onSave={async (values) => {
+            await saveModelMutation.mutateAsync(values)
+          }}
           onReset={handleResetRatios}
-          isSaving={updateOption.isPending}
+          isSaving={saveModelMutation.isPending}
           isResetting={resetMutation.isPending}
           variant={tab === 'unset-models' ? 'unset' : 'default'}
         />
@@ -448,6 +478,7 @@ export function RatioSettingsCard({
     return (
       <UpstreamRatioSync
         modelRatios={{
+          VideoModels: modelDefaults.VideoModels,
           ModelPrice: modelDefaults.ModelPrice,
           ModelRatio: modelDefaults.ModelRatio,
           CompletionRatio: modelDefaults.CompletionRatio,

@@ -69,6 +69,7 @@ export const RATIO_SYNC_FIELDS: RatioType[] = [
 ]
 
 export const SYNC_FIELD_ORDER: RatioType[] = [
+  'video_models',
   ...RATIO_SYNC_FIELDS,
   'model_price',
   'billing_mode',
@@ -107,6 +108,8 @@ export function getPreferredSyncField(
   ratioType: RatioType,
   sourceName: string
 ): RatioType {
+  const videoValue = ratioTypes.video_models?.upstreams?.[sourceName]
+  if (isSelectableUpstreamValue(videoValue)) return 'video_models'
   const exprValue = ratioTypes.billing_expr?.upstreams?.[sourceName]
   if (
     ratioType !== 'billing_expr' &&
@@ -150,7 +153,8 @@ export function getAlignedRatioTypes(
 
 export function getBillingCategory(
   ratioType: string
-): 'price' | 'ratio' | 'tiered' {
+): 'price' | 'ratio' | 'tiered' | 'video' {
+  if (ratioType === 'video_models') return 'video'
   if (ratioType === 'model_price') return 'price'
   if (ratioType === 'billing_mode' || ratioType === 'billing_expr') {
     return 'tiered'
@@ -253,9 +257,11 @@ function applyResolutionSelectionToDraft(
 
   Object.keys(newModelRes).forEach((rt) => {
     if (
-      category !== 'tiered' &&
-      getBillingCategory(rt) !== 'tiered' &&
-      getBillingCategory(rt) !== category
+      ((category === 'video' || getBillingCategory(rt) === 'video') &&
+        getBillingCategory(rt) !== category) ||
+      (category !== 'tiered' &&
+        getBillingCategory(rt) !== 'tiered' &&
+        getBillingCategory(rt) !== category)
     ) {
       delete newModelRes[rt]
     }
@@ -310,11 +316,20 @@ export function getEffectiveResolutionSelections(
     const resolved = resolveResolutionSelection(differences, selection)
     const category = getBillingCategory(resolved.ratioType)
 
-    if (category !== 'tiered') {
+    if (
+      category !== 'tiered' ||
+      [...effectiveByKey.values()].some(
+        (existing) =>
+          existing.model === resolved.model &&
+          getBillingCategory(existing.ratioType) === 'video'
+      )
+    ) {
       for (const [key, existing] of effectiveByKey) {
         if (
           existing.model === resolved.model &&
-          getBillingCategory(existing.ratioType) !== 'tiered' &&
+          (category === 'video' ||
+            getBillingCategory(existing.ratioType) === 'video' ||
+            getBillingCategory(existing.ratioType) !== 'tiered') &&
           getBillingCategory(existing.ratioType) !== category
         ) {
           effectiveByKey.delete(key)

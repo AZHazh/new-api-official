@@ -204,6 +204,11 @@ export function PricingSidebar(props: PricingSidebarProps) {
       count: countBy(props.models, (model) => model.quota_type === 0),
     },
     {
+      value: QUOTA_TYPES.SECOND,
+      label: quotaTypeLabels[QUOTA_TYPES.SECOND],
+      count: countBy(props.models, (model) => model.quota_type === 2),
+    },
+    {
       value: QUOTA_TYPES.REQUEST,
       label: quotaTypeLabels[QUOTA_TYPES.REQUEST],
       count: countBy(props.models, (model) => model.quota_type === 1),

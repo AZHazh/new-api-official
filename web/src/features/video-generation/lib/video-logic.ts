@@ -406,7 +406,7 @@ function generationCapabilityFields(
         required: false,
         min: minimum,
         max: maximum,
-        step: 1,
+        step: finiteNumber(durations.step) ?? 1,
         defaultValue: finiteNumber(defaults.duration) ?? minimum,
       })
     }
@@ -562,7 +562,10 @@ export function normalizeVideoModel(raw: unknown): VideoGenerationModel | null {
     fields,
     media,
     priceUsd,
-    upstreamPricing: raw.upstream_pricing === true,
+    upstreamPricing:
+      raw.upstream_pricing === true || raw.billing_mode === 'per_second',
+    billingMode:
+      typeof raw.billing_mode === 'string' ? raw.billing_mode : undefined,
     referenceStyle:
       capability.reference_style === 'picture' ||
       capability.reference_style === 'picture_audio'
@@ -957,6 +960,7 @@ export function normalizeTaskStatus(value: unknown): VideoTaskStatus {
   if (
     status === 'NOT_START' ||
     status === 'SUBMITTING' ||
+    status === 'SUBMIT_PENDING' ||
     status === 'SUBMITTED' ||
     status === 'QUEUED'
   ) {
@@ -1057,6 +1061,9 @@ export function normalizeVideoTask(raw: unknown): VideoTask | null {
     Date.now()
   return {
     id: String(raw.id ?? taskId),
+    billing: isRecord(raw.billing ?? data.billing)
+      ? ((raw.billing ?? data.billing) as VideoTask['billing'])
+      : undefined,
     taskId,
     modelName:
       firstString(

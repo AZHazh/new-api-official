@@ -15,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/relay/channel/task/seedance"
@@ -23,6 +24,7 @@ import (
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/video_setting"
 	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 )
@@ -151,6 +153,10 @@ func ResolveOriginTask(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskErr
 // 控制器负责 defer Refund 和成功后 Settle。
 func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitResult, *dto.TaskError) {
 	info.InitChannelMeta(c)
+	if info.TaskRelayInfo != nil {
+		info.VideoModel = nil
+		info.VideoPrice = nil
+	}
 
 	// 1. 确定 platform → 创建适配器 → 验证请求
 	platform := constant.TaskPlatform(c.GetString("platform"))
@@ -158,6 +164,25 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		platform = GetTaskPlatform(c)
 	}
 	adaptor := GetTaskAdaptor(platform)
+	upstreamModel, mappingErr := seedance.ResolveMappedModel(info.OriginModelName, c.GetString("model_mapping"))
+	if mappingErr != nil {
+		return nil, service.TaskErrorWrapperLocal(mappingErr, "invalid_model_mapping", http.StatusBadRequest)
+	}
+	capability, configuredProtocolOK := seedance.ResolveChannelVideoCapability(info.OriginModelName, upstreamModel, info.ChannelSetting)
+	_, hasVideo := video_setting.Get(info.OriginModelName)
+	_, hasMappedVideo := video_setting.Get(upstreamModel)
+	if (hasVideo || hasMappedVideo) && !configuredProtocolOK {
+		return nil, service.TaskErrorWrapperLocal(fmt.Errorf("video protocol or capabilities are not configured for this channel"), "invalid_video_configuration", http.StatusBadRequest)
+	}
+	if configuredProtocolOK && capability.Configured != nil {
+		if platform == constant.TaskPlatformSuno || platform == constant.TaskPlatformMidjourney || info.ChannelType == constant.ChannelTypeSunoAPI {
+			return nil, service.TaskErrorWrapperLocal(fmt.Errorf("selected task platform does not support configured video tasks"), "invalid_video_channel", http.StatusBadRequest)
+		}
+		if capability.Protocol == seedance.ProtocolMiniMaxNative && info.ChannelType != constant.ChannelTypeMiniMax {
+			return nil, service.TaskErrorWrapperLocal(fmt.Errorf("MiniMax native video protocol requires a MiniMax channel"), "invalid_video_protocol", http.StatusBadRequest)
+		}
+		adaptor = &seedance.TaskAdaptor{}
+	}
 	if adaptor == nil {
 		return nil, service.TaskErrorWrapperLocal(fmt.Errorf("invalid api platform: %s", platform), "invalid_api_platform", http.StatusBadRequest)
 	}
@@ -189,7 +214,17 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	var priceData types.PriceData
 	var upstreamQuote *seedance.PriceEstimate
 	var err error
-	if miniMax, ok := adaptor.(*seedance.TaskAdaptor); ok && seedance.IsMiniMaxModel(info.UpstreamModelName) {
+	if video, ok := adaptor.(*seedance.TaskAdaptor); ok && info.VideoModel != nil && info.VideoModel.BillingMode == video_setting.BillingPerSecond {
+		groupRatio := helper.HandleGroupRatio(c, info)
+		quote, quoteErr := video.EstimateSecondPrice(c, info, groupRatio.GroupRatio)
+		if quoteErr != nil {
+			return nil, service.TaskErrorWrapperLocal(quoteErr, "invalid_video_price", http.StatusBadRequest)
+		}
+		if err = video.ValidateSecondPriceQuote(c, info); err != nil {
+			return nil, service.TaskErrorWrapperLocal(err, "video_quote_changed", http.StatusConflict)
+		}
+		priceData = types.PriceData{UsePrice: true, Quota: quote.Quota, ModelPrice: quote.UnitPriceUSD, GroupRatioInfo: groupRatio}
+	} else if miniMax, ok := adaptor.(*seedance.TaskAdaptor); ok && info.VideoModel == nil && seedance.IsMiniMaxModel(info.UpstreamModelName) {
 		groupRatio := helper.HandleGroupRatio(c, info)
 		upstreamQuote, err = miniMax.EstimatePrice(c, info, groupRatio.GroupRatio)
 		if err != nil {
@@ -258,7 +293,7 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 
 	var durableTask *model.Task
 	if durableBilling {
-		if upstreamQuote == nil && (info.PriceData.FreeModel || info.PriceData.Quota <= 0) {
+		if upstreamQuote == nil && info.VideoPrice == nil && (info.PriceData.FreeModel || info.PriceData.Quota <= 0) {
 			return nil, service.TaskErrorWrapperLocal(
 				fmt.Errorf("Seedance model %s must have a positive fixed ModelPrice", modelName),
 				"model_price_not_configured",
@@ -273,6 +308,9 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		durableTask.PrivateData.TokenId = info.TokenId
 		durableTask.PrivateData.NodeName = common.NodeName
 		durableTask.PrivateData.ChannelKeyFingerprint = fmt.Sprintf("%x", common.Sha256Raw([]byte(info.ApiKey)))
+		if info.VideoModel != nil && info.ChannelIsMultiKey {
+			durableTask.PrivateData.Key = info.ApiKey
+		}
 		durableTask.PrivateData.BillingContext = &model.TaskBillingContext{
 			ModelPrice:      info.PriceData.ModelPrice,
 			GroupRatio:      info.PriceData.GroupRatioInfo.GroupRatio,
@@ -288,6 +326,12 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 			durableTask.PrivateData.BillingContext.UpstreamPricing = upstreamQuote.Snapshot
 			durableTask.PrivateData.BillingContext.QuoteBasis = "upstream_" + upstreamQuote.Basis
 			durableTask.PrivateData.BillingContext.PriceVersion = "minimax-upstream-v2"
+		}
+		durableTask.PrivateData.VideoModel = info.VideoModel
+		if info.VideoPrice != nil {
+			durableTask.PrivateData.BillingContext.SecondPricing = info.VideoPrice
+			durableTask.PrivateData.BillingContext.QuoteBasis = "fixed_request_seconds"
+			durableTask.PrivateData.BillingContext.PriceVersion = fmt.Sprintf("video-price:%d", info.VideoPrice.ConfigVersion)
 		}
 		durableTask.SetData(map[string]any{
 			"model":  info.OriginModelName,
@@ -318,6 +362,10 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 			return nil, service.TaskErrorWrapperLocal(reserveErr, "reserve_task_quota_failed", http.StatusInternalServerError)
 		}
 		durableTask = mutation.Task
+		if info.VideoModel != nil {
+			c.Header("X-Task-Id", durableTask.TaskID)
+			c.Header("Retry-After", "30")
+		}
 	}
 
 	// 7. 预扣费（仅首次 — 重试时 info.Billing 已存在，跳过）
@@ -344,13 +392,13 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	resp, err := adaptor.DoRequest(c, info, requestBody)
 	if err != nil {
 		if durableTask != nil {
-			failDurableTaskSubmission(c.Request.Context(), durableTask.ID, model.TaskStatusSubmitUnknown, "upstream submission result is unknown: "+err.Error())
+			failDurableTaskSubmission(c, durableTask.ID, model.TaskStatusSubmitUnknown, "upstream submission result is unknown: "+err.Error())
 		}
 		return nil, service.TaskErrorWrapper(err, "submit_result_unknown", http.StatusBadGateway)
 	}
 	if resp == nil {
 		if durableTask != nil {
-			failDurableTaskSubmission(c.Request.Context(), durableTask.ID, model.TaskStatusSubmitUnknown, "upstream submission returned an empty response")
+			failDurableTaskSubmission(c, durableTask.ID, model.TaskStatusSubmitUnknown, "upstream submission returned an empty response")
 		}
 		return nil, service.TaskErrorWrapper(fmt.Errorf("empty upstream response"), "empty_upstream_response", http.StatusBadGateway)
 	}
@@ -372,7 +420,11 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	upstreamTaskID, taskData, taskErr := adaptor.DoResponse(c, resp, info)
 	if taskErr != nil {
 		if durableTask != nil {
-			failDurableTaskSubmission(c.Request.Context(), durableTask.ID, model.TaskStatusFailure, taskErr.Message)
+			status := model.TaskStatus(model.TaskStatusFailure)
+			if info.VideoModel != nil && (resp.StatusCode >= 500 || (resp.StatusCode >= 200 && resp.StatusCode < 300 && taskErr.StatusCode >= 500)) {
+				status = model.TaskStatusSubmitUnknown
+			}
+			failDurableTaskSubmission(c, durableTask.ID, status, taskErr.Message)
 		}
 		return nil, taskErr
 	}
@@ -400,7 +452,12 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 			json.RawMessage(taskData),
 		)
 		if acceptErr != nil {
-			failDurableTaskSubmission(c.Request.Context(), durableTask.ID, model.TaskStatusSubmitUnknown, "failed to persist accepted upstream task: "+acceptErr.Error())
+			failDurableTaskSubmission(c, durableTask.ID, model.TaskStatusSubmitUnknown, "failed to persist accepted upstream task: "+acceptErr.Error())
+			if info.VideoModel != nil {
+				if receiptErr := model.PreserveVideoSubmissionReceipt(durableTask.ID, upstreamTaskID); receiptErr != nil {
+					logger.LogWarn(c, fmt.Sprintf("video submission receipt requires recovery: task=%s upstream_task_id=%q error=%s", durableTask.TaskID, upstreamTaskID, receiptErr.Error()))
+				}
+			}
 			return nil, service.TaskErrorWrapperLocal(acceptErr, "accept_task_submission_failed", http.StatusInternalServerError)
 		}
 		durableTask = accepted
@@ -416,11 +473,21 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	}, nil
 }
 
-func failDurableTaskSubmission(ctx context.Context, taskID int64, terminalStatus model.TaskStatus, reason string) {
+func failDurableTaskSubmission(ctx *gin.Context, taskID int64, terminalStatus model.TaskStatus, reason string) {
 	if strings.TrimSpace(reason) == "" {
 		reason = "task submission failed"
 	}
 	reason = common.MaskSensitiveInfo(reason)
+	if terminalStatus == model.TaskStatusSubmitUnknown {
+		var task model.Task
+		if err := model.DB.First(&task, taskID).Error; err == nil && task.PrivateData.VideoModel != nil {
+			ctx.Header("X-Video-Submission-Status", "submit_pending")
+			if _, err = model.MarkVideoSubmissionPending(taskID, reason); err != nil {
+				common.SysError("mark video submission pending failed: " + err.Error())
+			}
+			return
+		}
+	}
 	won, err := service.MarkTaskRefundPendingDurably(taskID, model.TaskStatusSubmitting, terminalStatus, reason)
 	if err != nil {
 		common.SysError(fmt.Sprintf("mark durable task refund pending failed (task=%d): %s", taskID, err.Error()))
@@ -429,7 +496,7 @@ func failDurableTaskSubmission(ctx context.Context, taskID int64, terminalStatus
 	if !won {
 		return
 	}
-	if _, err := service.RefundTaskQuotaDurably(ctx, taskID, reason); err != nil {
+	if _, err := service.RefundTaskQuotaDurably(ctx.Request.Context(), taskID, reason); err != nil {
 		common.SysError(fmt.Sprintf("refund durable task submission failed (task=%d): %s", taskID, err.Error()))
 	}
 }
@@ -569,7 +636,7 @@ func videoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *d
 		return
 	}
 
-	adaptor := GetTaskAdaptor(originTask.Platform)
+	adaptor := GetTaskAdaptorForTask(originTask)
 	if converter, ok := adaptor.(channel.LocalTaskResponseConverter); ok {
 		converted, err := converter.ConvertTaskResponse(originTask, c.Request.URL.Path)
 		if err != nil {
@@ -614,6 +681,9 @@ func videoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *d
 // 仅当渠道类型为 Gemini 或 Vertex 时触发；其他渠道或出错时返回 nil。
 // 当非 OpenAI Video API 时，还会构建自定义格式的响应体。
 func tryRealtimeFetch(task *model.Task, isOpenAIVideoAPI bool) []byte {
+	if task.PrivateData.VideoModel != nil {
+		return nil
+	}
 	channelModel, err := model.GetChannelById(task.ChannelId, true)
 	if err != nil {
 		return nil
@@ -736,7 +806,7 @@ func mapTaskStatusToSimple(status model.TaskStatus) string {
 func TaskModel2Dto(task *model.Task) *dto.TaskDto {
 	resultURL := task.GetResultURL()
 	taskData := task.Data
-	if task.Platform == constant.TaskPlatformSeedance {
+	if task.Platform == constant.TaskPlatformSeedance || task.PrivateData.VideoModel != nil {
 		switch task.Action {
 		case seedance.ActionVideo, seedance.ActionMidjourneyVideo:
 			publicResultURL, publicData, err := seedance.BuildPublicVideoTaskHistory(task)
@@ -761,6 +831,7 @@ func TaskModel2Dto(task *model.Task) *dto.TaskDto {
 		}
 	}
 	return &dto.TaskDto{
+		Billing:    task.PublicVideoBilling(),
 		ID:         task.ID,
 		CreatedAt:  task.CreatedAt,
 		UpdatedAt:  task.UpdatedAt,

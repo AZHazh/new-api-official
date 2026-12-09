@@ -20,8 +20,10 @@ import { splitBillingExprAndRequestRules } from '@/features/pricing/lib/billing-
 
 import { safeJsonParse } from '../utils/json-parser'
 import { formatPricingNumber } from './pricing-format'
+import { parseVideoCatalog, type VideoDefinition } from './video-model-config'
 
 export type ModelPricingSnapshotInput = {
+  videoModels?: string
   modelPrice: string
   modelRatio: string
   cacheRatio: string
@@ -35,6 +37,7 @@ export type ModelPricingSnapshotInput = {
 }
 
 export type ModelPricingSnapshot = {
+  videoModel?: VideoDefinition
   name: string
   price?: string
   ratio?: string
@@ -63,7 +66,8 @@ export const hasPricingValue = (value?: string) =>
 
 export const isBasePricingUnset = (snapshot?: ModelPricingSnapshot) =>
   !snapshot ||
-  (snapshot.billingMode !== 'tiered_expr' &&
+  (snapshot.billingMode !== 'per_second' &&
+    snapshot.billingMode !== 'tiered_expr' &&
     !hasPricingValue(snapshot.price) &&
     !hasPricingValue(snapshot.ratio))
 
@@ -81,6 +85,7 @@ const ratioToPrice = (ratio?: string, denominator?: string) => {
 }
 
 export const getModeLabel = (mode?: string) => {
+  if (mode === 'per_second') return 'Per-second'
   if (mode === 'per-request') return 'Per-request'
   if (mode === 'tiered_expr') return 'Expression'
   return 'Per-token'
@@ -109,6 +114,11 @@ export const getPriceSummary = (
   row: ModelPricingSnapshot,
   t: (key: string) => string
 ) => {
+  if (row.billingMode === 'per_second') {
+    return Object.entries(row.videoModel?.second_prices ?? {})
+      .map(([r, p]) => `${r}: ${p} / ${t('second')}`)
+      .join(' · ')
+  }
   if (row.billingMode === 'tiered_expr') {
     return getExpressionSummary(row, t)
   }
@@ -137,6 +147,9 @@ export const getPriceDetail = (
   row: ModelPricingSnapshot,
   t: (key: string) => string
 ) => {
+  if (row.billingMode === 'per_second') {
+    return t('Charged by requested video seconds')
+  }
   if (row.billingMode === 'tiered_expr') {
     return row.requestRuleExpr
       ? t('Includes request rules')
@@ -164,6 +177,7 @@ export const getPriceDetail = (
 }
 
 export const buildModelSnapshots = ({
+  videoModels,
   modelPrice,
   modelRatio,
   cacheRatio,
@@ -175,6 +189,7 @@ export const buildModelSnapshots = ({
   billingMode,
   billingExpr,
 }: ModelPricingSnapshotInput): ModelPricingSnapshot[] => {
+  const catalog = parseVideoCatalog(videoModels)
   const priceMap = safeJsonParse<Record<string, number>>(modelPrice, {
     fallback: {},
     context: 'model prices',
@@ -217,6 +232,7 @@ export const buildModelSnapshots = ({
   })
 
   const modelNames = new Set([
+    ...Object.keys(catalog.models),
     ...Object.keys(priceMap),
     ...Object.keys(ratioMap),
     ...Object.keys(cacheMap),
@@ -229,7 +245,7 @@ export const buildModelSnapshots = ({
     ...Object.keys(billingExprMap),
   ])
 
-  return Array.from(modelNames).map((name) => {
+  return [...modelNames].map((name) => {
     const price = priceMap[name]?.toString() || ''
     const ratio = ratioMap[name]?.toString() || ''
     const cache = cacheMap[name]?.toString() || ''
@@ -239,6 +255,10 @@ export const buildModelSnapshots = ({
     const audio = audioMap[name]?.toString() || ''
     const audioCompletion = audioCompletionMap[name]?.toString() || ''
 
+    const videoModel = catalog.models[name]
+    if (videoModel?.billing_mode === 'per_second') {
+      return { name, videoModel, billingMode: 'per_second', hasConflict: false }
+    }
     const modeForModel = billingModeMap[name]
     if (modeForModel === 'tiered_expr') {
       const fullExpr = billingExprMap[name] || ''
@@ -246,6 +266,7 @@ export const buildModelSnapshots = ({
         splitBillingExprAndRequestRules(fullExpr)
       return {
         name,
+        videoModel,
         billingMode: 'tiered_expr',
         billingExpr: pureExpr,
         requestRuleExpr,
@@ -263,6 +284,7 @@ export const buildModelSnapshots = ({
 
     return {
       name,
+      videoModel,
       price,
       ratio,
       cacheRatio: cache,
@@ -288,6 +310,7 @@ export const buildModelSnapshots = ({
 export const getSnapshotSignature = (snapshot?: ModelPricingSnapshot) => {
   if (!snapshot) return ''
   return JSON.stringify({
+    videoModel: snapshot.videoModel,
     price: snapshot.price || '',
     ratio: snapshot.ratio || '',
     cacheRatio: snapshot.cacheRatio || '',

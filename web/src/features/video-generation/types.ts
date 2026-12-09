@@ -79,6 +79,7 @@ export type VideoGenerationModel = {
   media: VideoMediaRequirement[]
   priceUsd?: number
   upstreamPricing?: boolean
+  billingMode?: string
   referenceStyle?: 'picture' | 'picture_audio'
   groupRatios: Record<string, number>
   groups: string[]
@@ -138,6 +139,15 @@ export type VideoTaskStatus =
   | 'unknown'
 
 export type VideoTask = {
+  billing?: {
+    status: string
+    currency: string
+    reserved_amount: number
+    amount?: number
+    seconds: number
+    resolution: string
+    reason?: string
+  }
   id: string
   taskId: string
   modelName: string

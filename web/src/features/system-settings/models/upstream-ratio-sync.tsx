@@ -24,11 +24,7 @@ import { toast } from 'sonner'
 
 import { Button } from '@/components/ui/button'
 
-import {
-  fetchUpstreamRatios,
-  getUpstreamChannels,
-  updateSystemOption,
-} from '../api'
+import { fetchUpstreamRatios, getUpstreamChannels } from '../api'
 import type {
   DifferencesMap,
   RatioType,
@@ -61,6 +57,11 @@ import {
   type ResolutionsMap,
 } from './upstream-ratio-sync-helpers'
 import { UpstreamRatioSyncTable } from './upstream-ratio-sync-table'
+import {
+  parseVideoCatalog,
+  savePricingOptions,
+  type VideoDefinition,
+} from './video-model-config'
 
 // ---------------------------------------------------------------------------
 // Types
@@ -68,6 +69,7 @@ import { UpstreamRatioSyncTable } from './upstream-ratio-sync-table'
 
 type UpstreamRatioSyncProps = {
   modelRatios: {
+    VideoModels?: string
     ModelPrice: string
     ModelRatio: string
     CompletionRatio: string
@@ -97,6 +99,7 @@ function getDefaultEndpointForChannel(channel: UpstreamChannel): string {
 
 function optionKeyBySyncField(ratioType: string): string {
   const explicit: Record<string, string> = {
+    video_models: 'video_models',
     billing_mode: 'billing_setting.billing_mode',
     billing_expr: 'billing_setting.billing_expr',
   }
@@ -194,13 +197,15 @@ export function UpstreamRatioSync({ modelRatios }: UpstreamRatioSyncProps) {
 
   const { mutate: syncMutate, isPending: isSyncPending } = useMutation({
     mutationFn: async (updates: Array<{ key: string; value: string }>) => {
-      for (const update of updates) {
-        await updateSystemOption(update)
-      }
+      await savePricingOptions(
+        Object.fromEntries(updates.map(({ key, value }) => [key, value]))
+      )
     },
     onSuccess: () => {
       toast.success(t('Prices synced successfully'))
       queryClient.invalidateQueries({ queryKey: ['system-options'] })
+      queryClient.invalidateQueries({ queryKey: ['pricing'] })
+      queryClient.invalidateQueries({ queryKey: ['video-model-config'] })
 
       setDifferences((prevDiffs) => {
         const newDiffs = { ...prevDiffs }
@@ -291,6 +296,11 @@ export function UpstreamRatioSync({ modelRatios }: UpstreamRatioSyncProps) {
 
   const parsedRatios = useMemo(() => {
     return {
+      video_models: Object.fromEntries(
+        Object.entries(parseVideoCatalog(modelRatios.VideoModels).models)
+          .filter(([, definition]) => definition.billing_mode === 'per_second')
+          .map(([name, definition]) => [name, JSON.stringify(definition)])
+      ),
       ModelRatio: parseJsonRecord<number>(modelRatios.ModelRatio),
       CompletionRatio: parseJsonRecord<number>(modelRatios.CompletionRatio),
       CacheRatio: parseJsonRecord<number>(modelRatios.CacheRatio),
@@ -315,7 +325,8 @@ export function UpstreamRatioSync({ modelRatios }: UpstreamRatioSyncProps) {
   const getLocalBillingCategory = (
     model: string,
     currentRatios: ParsedRatios
-  ): 'price' | 'ratio' | null => {
+  ): 'price' | 'ratio' | 'video' | null => {
+    if (currentRatios.video_models[model]) return 'video'
     if (currentRatios.ModelPrice[model] !== undefined) return 'price'
     if (
       currentRatios.ModelRatio[model] !== undefined ||
@@ -334,6 +345,7 @@ export function UpstreamRatioSync({ modelRatios }: UpstreamRatioSyncProps) {
   const performSync = useCallback(
     async (currentRatios: ParsedRatios): Promise<boolean> => {
       const finalRatios: Record<string, Record<string, number | string>> = {
+        video_models: { ...currentRatios.video_models },
         ModelRatio: { ...currentRatios.ModelRatio },
         CompletionRatio: { ...currentRatios.CompletionRatio },
         CacheRatio: { ...currentRatios.CacheRatio },
@@ -353,11 +365,12 @@ export function UpstreamRatioSync({ modelRatios }: UpstreamRatioSyncProps) {
       Object.entries(resolutions).forEach(([model, ratios]) => {
         const selectedTypes = Object.keys(ratios)
         const hasPrice = selectedTypes.includes('model_price')
+        const hasVideo = selectedTypes.includes('video_models')
         const hasRatio = selectedTypes.some((rt) =>
           RATIO_SYNC_FIELDS.includes(rt as RatioType)
         )
 
-        if (hasPrice) {
+        if (hasPrice || hasVideo) {
           delete finalRatios.ModelRatio[model]
           delete finalRatios.CompletionRatio[model]
           delete finalRatios.CacheRatio[model]
@@ -366,8 +379,14 @@ export function UpstreamRatioSync({ modelRatios }: UpstreamRatioSyncProps) {
           delete finalRatios.AudioRatio[model]
           delete finalRatios.AudioCompletionRatio[model]
         }
-        if (hasRatio) {
+        if (hasRatio || hasVideo) {
           delete finalRatios.ModelPrice[model]
+        }
+        if (hasVideo) {
+          delete finalRatios['billing_setting.billing_mode'][model]
+          delete finalRatios['billing_setting.billing_expr'][model]
+        } else {
+          delete finalRatios.video_models[model]
         }
 
         Object.entries(ratios).forEach(([ratioType, value]) => {
@@ -378,10 +397,35 @@ export function UpstreamRatioSync({ modelRatios }: UpstreamRatioSyncProps) {
         })
       })
 
-      const updates = Object.entries(finalRatios).map(([key, value]) => ({
-        key,
-        value: JSON.stringify(value, null, 2),
-      }))
+      const updates = Object.entries(finalRatios)
+        .filter(([key]) => key !== 'video_models')
+        .map(([key, value]) => ({
+          key,
+          value: JSON.stringify(value, null, 2),
+        }))
+      const videoCatalog = parseVideoCatalog(modelRatios.VideoModels)
+      const before = JSON.stringify(videoCatalog)
+      for (const [name, definition] of Object.entries(videoCatalog.models)) {
+        if (
+          definition.billing_mode === 'per_second' &&
+          !finalRatios.video_models[name]
+        ) {
+          videoCatalog.models[name] = {
+            ...definition,
+            billing_mode: '',
+            second_prices: undefined,
+          }
+        }
+      }
+      for (const [name, raw] of Object.entries(finalRatios.video_models)) {
+        videoCatalog.models[name] = JSON.parse(String(raw)) as VideoDefinition
+      }
+      if (JSON.stringify(videoCatalog) !== before) {
+        updates.push({
+          key: 'video_setting.models',
+          value: JSON.stringify(videoCatalog),
+        })
+      }
 
       return new Promise<boolean>((resolve) => {
         syncMutate(updates, {
@@ -390,7 +434,7 @@ export function UpstreamRatioSync({ modelRatios }: UpstreamRatioSyncProps) {
         })
       })
     },
-    [resolutions, syncMutate]
+    [resolutions, syncMutate, modelRatios.VideoModels]
   )
 
   const findSourceChannel = (
@@ -415,8 +459,10 @@ export function UpstreamRatioSync({ modelRatios }: UpstreamRatioSyncProps) {
     Object.entries(resolutions).forEach(([model, ratios]) => {
       const localCat = getLocalBillingCategory(model, currentRatios)
       const selectedTypes = Object.keys(ratios)
-      let newCat: 'price' | 'ratio' | 'tiered'
-      if ('model_price' in ratios) {
+      let newCat: 'price' | 'ratio' | 'tiered' | 'video'
+      if ('video_models' in ratios) {
+        newCat = 'video'
+      } else if ('model_price' in ratios) {
         newCat = 'price'
       } else if (RATIO_SYNC_FIELDS.some((rt) => selectedTypes.includes(rt))) {
         newCat = 'ratio'
@@ -425,15 +471,22 @@ export function UpstreamRatioSync({ modelRatios }: UpstreamRatioSyncProps) {
       }
 
       if (localCat && newCat !== 'tiered' && localCat !== newCat) {
-        const currentDesc =
+        let currentDesc =
           localCat === 'price'
             ? `${fixedPriceLabel}: ${currentRatios.ModelPrice[model]}`
             : `${modelRatioLabel}: ${currentRatios.ModelRatio[model] ?? '-'}\n${completionRatioLabel}: ${currentRatios.CompletionRatio[model] ?? '-'}`
 
-        const newDesc =
+        let newDesc =
           newCat === 'price'
             ? `${fixedPriceLabel}: ${ratios.model_price}`
             : `${modelRatioLabel}: ${ratios.model_ratio ?? '-'}\n${completionRatioLabel}: ${ratios.completion_ratio ?? '-'}`
+
+        if (localCat === 'video') {
+          currentDesc = `${t('Per-second')}: ${JSON.stringify(parseVideoCatalog(modelRatios.VideoModels).models[model]?.second_prices)}`
+        }
+        if (newCat === 'video') {
+          newDesc = `${t('Per-second')}: ${ratios.video_models}`
+        }
 
         const channelNames = selectedTypes
           .map((rt) => findSourceChannel(model, rt as RatioType, ratios[rt]))

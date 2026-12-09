@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"strconv"
 	"strings"
@@ -1322,7 +1323,7 @@ func equalStringPtr(a, b *string) bool {
 }
 
 func seedanceChannelConnectionChanged(channel *PatchChannel, origin *model.Channel, requestData map[string]any) bool {
-	if channel == nil || origin == nil || origin.Type != constant.ChannelTypeSeedance {
+	if channel == nil || origin == nil {
 		return false
 	}
 	if _, ok := requestData["type"]; ok && channel.Type != origin.Type {
@@ -1330,6 +1331,12 @@ func seedanceChannelConnectionChanged(channel *PatchChannel, origin *model.Chann
 	}
 	if _, ok := requestData["key"]; ok && channel.Key != "" && channel.Key != origin.Key {
 		return true
+	}
+	if _, ok := requestData["setting"]; ok {
+		next, previous := channel.GetSetting(), origin.GetSetting()
+		if next.VideoProtocol != previous.VideoProtocol || !maps.Equal(next.VideoModelProtocols, previous.VideoModelProtocols) {
+			return true
+		}
 	}
 	if _, ok := requestData["base_url"]; !ok || channel.BaseURL == nil {
 		return false

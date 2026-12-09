@@ -11,19 +11,93 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/video_setting"
 	"github.com/gin-gonic/gin"
+	"github.com/shopspring/decimal"
 )
 
 type PriceEstimate struct {
-	Available   bool                           `json:"estimate_available"`
-	Amount      *float64                       `json:"amount,omitempty"`
-	Currency    string                         `json:"currency"`
-	Approximate bool                           `json:"approximate"`
-	Confidence  string                         `json:"confidence,omitempty"`
-	Basis       string                         `json:"basis,omitempty"`
-	Range       *PriceRange                    `json:"range,omitempty"`
-	Snapshot    *relaycommon.TaskPriceSnapshot `json:"-"`
-	Quota       int                            `json:"-"`
+	Seconds        int                            `json:"seconds,omitempty"`
+	Resolution     string                         `json:"resolution,omitempty"`
+	UnitPriceUSD   float64                        `json:"unit_price_usd,omitempty"`
+	ReservedAmount *float64                       `json:"reserved_amount,omitempty"`
+	Group          string                         `json:"group,omitempty"`
+	PricingVersion int64                          `json:"pricing_version,omitempty"`
+	QuoteToken     string                         `json:"quote_token,omitempty"`
+	Available      bool                           `json:"estimate_available"`
+	Amount         *float64                       `json:"amount,omitempty"`
+	Currency       string                         `json:"currency"`
+	Approximate    bool                           `json:"approximate"`
+	Confidence     string                         `json:"confidence,omitempty"`
+	Basis          string                         `json:"basis,omitempty"`
+	Range          *PriceRange                    `json:"range,omitempty"`
+	Snapshot       *relaycommon.TaskPriceSnapshot `json:"-"`
+	Quota          int                            `json:"-"`
+}
+
+func (a *TaskAdaptor) EstimateSecondPrice(c *gin.Context, info *relaycommon.RelayInfo, groupRatio float64) (*PriceEstimate, error) {
+	definition := info.VideoModel
+	if definition == nil || definition.BillingMode != video_setting.BillingPerSecond {
+		return nil, fmt.Errorf("per-second video pricing is not configured")
+	}
+	if _, ok := video_setting.Get(info.OriginModelName); !ok {
+		return nil, fmt.Errorf("a per-second selling price must be configured for the public model name")
+	}
+	parsed, err := getParsedRequest(c)
+	if err != nil || parsed.Video == nil || parsed.Video.Metadata == nil {
+		return nil, fmt.Errorf("missing normalized video request")
+	}
+	seconds, _, err := requestedSeconds(parsed.Video)
+	if err != nil {
+		return nil, err
+	}
+	resolution := stringValue(parsed.Video.Metadata.Resolution)
+	unitPrice, ok := definition.SecondPrices[resolution]
+	if !ok {
+		return nil, fmt.Errorf("no per-second price for resolution %s", resolution)
+	}
+	common.OptionMapRWMutex.RLock()
+	quotaPerUSD := common.QuotaPerUnit
+	common.OptionMapRWMutex.RUnlock()
+	price := relaycommon.VideoPriceSnapshot{UnitPriceUSD: unitPrice, Seconds: seconds, Resolution: resolution, GroupRatio: groupRatio, QuotaPerUSD: quotaPerUSD, ConfigVersion: parsed.Capability.ConfigVersion}
+	amount, quota, clamp, err := price.Calculate()
+	if err != nil {
+		return nil, err
+	}
+	if clamp != nil {
+		info.QuotaClamp = clamp
+		return nil, fmt.Errorf("video price exceeds the supported quota range")
+	}
+	price.MaxOverdraftQuota = common.QuotaFromDecimal(decimal.RequireFromString("0.1").Mul(decimal.NewFromFloat(quotaPerUSD)).Floor())
+	info.VideoPrice = &price
+	body, err := common.Marshal(parsed.Video)
+	if err != nil {
+		return nil, err
+	}
+	token, err := service.IssueVideoPriceQuote(info.UserId, info.OriginModelName, info.UsingGroup, body, price)
+	if err != nil {
+		return nil, err
+	}
+	return &PriceEstimate{Available: true, Amount: &amount, ReservedAmount: &amount, Currency: "USD", Confidence: "exact", Basis: "fixed", Quota: quota, Seconds: seconds, Resolution: resolution, UnitPriceUSD: unitPrice, Group: info.UsingGroup, PricingVersion: price.ConfigVersion, QuoteToken: token}, nil
+}
+
+func (a *TaskAdaptor) ValidateSecondPriceQuote(c *gin.Context, info *relaycommon.RelayInfo) error {
+	raw := c.GetHeader("X-Video-Price-Quote")
+	if raw == "" {
+		if c.GetBool("video_session_request") {
+			return fmt.Errorf("request a video price estimate before submitting")
+		}
+		return nil
+	}
+	parsed, err := getParsedRequest(c)
+	if err != nil || info.VideoPrice == nil {
+		return fmt.Errorf("missing video price quote context")
+	}
+	body, err := common.Marshal(parsed.Video)
+	if err != nil {
+		return err
+	}
+	return service.VerifyVideoPriceQuote(raw, info.UserId, info.OriginModelName, info.UsingGroup, body, *info.VideoPrice)
 }
 
 type PriceRange struct {

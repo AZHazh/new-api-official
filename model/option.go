@@ -1,18 +1,25 @@
 package model
 
 import (
+	"fmt"
+	"math"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/setting"
+	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/performance_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/setting/system_setting"
+	"github.com/QuantumNous/new-api/setting/video_setting"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type Option struct {
@@ -206,6 +213,36 @@ func SyncOptions(frequency int) {
 }
 
 func validateOptionValue(key string, value string) error {
+	if key == "billing_setting.billing_mode" || key == "billing_setting.billing_expr" {
+		var entries map[string]string
+		if err := common.UnmarshalJsonStr(value, &entries); err != nil {
+			return err
+		}
+		for name, entry := range entries {
+			if strings.TrimSpace(name) == "" {
+				return fmt.Errorf("invalid billing model name")
+			}
+			if key == "billing_setting.billing_mode" {
+				if entry != billing_setting.BillingModeRatio && entry != billing_setting.BillingModeTieredExpr {
+					return fmt.Errorf("invalid billing mode")
+				}
+			} else if entry != "" {
+				if err := billing_setting.SmokeTestExpr(entry); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	if key == "ExposeRatioEnabled" && value != "true" && value != "false" {
+		return fmt.Errorf("invalid exposed pricing flag")
+	}
+	if key == video_setting.OptionKey {
+		var catalog video_setting.Catalog
+		if err := common.UnmarshalJsonStr(value, &catalog); err != nil {
+			return err
+		}
+		return video_setting.Validate(catalog, relaycommon.MaxTaskDurationSeconds)
+	}
 	if key == operation_setting.MiniMaxPriceOptionKey {
 		return operation_setting.ValidateMiniMaxPricesJSON(value)
 	}
@@ -219,6 +256,9 @@ func validateOptionValue(key string, value string) error {
 }
 
 func UpdateOption(key string, value string) error {
+	if key == video_setting.OptionKey {
+		return UpdateOptionsBulk(map[string]string{key: value})
+	}
 	if err := validateOptionValue(key, value); err != nil {
 		return err
 	}
@@ -246,16 +286,51 @@ func UpdateOptionsBulk(values map[string]string) error {
 	if len(values) == 0 {
 		return nil
 	}
+	copyValues := make(map[string]string, len(values))
+	for k, v := range values {
+		copyValues[k] = v
+	}
+	values = copyValues
+	keys := make([]string, 0, len(values))
+	for key := range values {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
 	for key, value := range values {
 		if err := validateOptionValue(key, value); err != nil {
 			return err
 		}
 	}
 	err := DB.Transaction(func(tx *gorm.DB) error {
-		for k, v := range values {
+		for _, k := range keys {
+			v := values[k]
 			option := Option{Key: k}
-			if err := tx.FirstOrCreate(&option, Option{Key: k}).Error; err != nil {
+			if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&option).Error; err != nil {
 				return err
+			}
+			if k == video_setting.OptionKey {
+				if err := lockForUpdate(tx).Where(commonKeyCol+" = ?", k).First(&option).Error; err != nil {
+					return err
+				}
+				var next, previous video_setting.Catalog
+				if err := common.UnmarshalJsonStr(v, &next); err != nil {
+					return err
+				}
+				if option.Value != "" {
+					if err := common.UnmarshalJsonStr(option.Value, &previous); err != nil {
+						return err
+					}
+				}
+				if next.Version != previous.Version || next.Version == math.MaxInt64 {
+					return ErrVideoConfigConflict
+				}
+				next.Version++
+				encoded, err := common.Marshal(next)
+				if err != nil {
+					return err
+				}
+				v = string(encoded)
+				values[k] = v
 			}
 			option.Value = v
 			if err := tx.Save(&option).Error; err != nil {
@@ -276,6 +351,20 @@ func UpdateOptionsBulk(values map[string]string) error {
 }
 
 func updateOptionMap(key string, value string) (err error) {
+	if key == video_setting.OptionKey {
+		var incoming video_setting.Catalog
+		if err := common.UnmarshalJsonStr(value, &incoming); err != nil {
+			return err
+		}
+		if incoming.Version < video_setting.Snapshot().Version {
+			return nil
+		}
+		if err := video_setting.Load(value); err != nil {
+			return err
+		}
+		InvalidatePricingCache()
+		ratio_setting.InvalidateExposedDataCache()
+	}
 	if key == retiredThemeOptionKey {
 		common.OptionMapRWMutex.Lock()
 		delete(common.OptionMap, key)

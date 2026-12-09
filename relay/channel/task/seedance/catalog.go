@@ -1,5 +1,11 @@
 package seedance
 
+import (
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/setting/video_setting"
+)
+
 // Protocol identifies the Seedance upstream API used by a catalog entry.
 type Protocol string
 
@@ -8,6 +14,7 @@ const (
 	ProtocolLegacyVideo     Protocol = "legacy_video"
 	ProtocolContextIR       Protocol = "context_ir"
 	ProtocolMidjourneyVideo Protocol = "midjourney_video"
+	ProtocolMiniMaxNative   Protocol = video_setting.ProtocolMiniMax
 )
 
 // TaskKind describes the input contract of a model. It is deliberately more
@@ -41,10 +48,12 @@ const (
 // intentionally do not belong here; every exposed model uses the site's
 // independently configured ModelPrice.
 type ModelCapability struct {
-	Name     string
-	Family   string
-	Protocol Protocol
-	Kind     TaskKind
+	Name          string
+	Family        string
+	Protocol      Protocol
+	Kind          TaskKind
+	Configured    *video_setting.Model
+	ConfigVersion int64
 }
 
 type DiscoveredModelCategory string
@@ -292,8 +301,52 @@ func buildCapabilityIndex() map[string]ModelCapability {
 }
 
 func CapabilityForModel(model string) (ModelCapability, bool) {
+	catalog := video_setting.Snapshot()
+	if definition, ok := catalog.Models[model]; ok {
+		return ModelCapability{Name: model, Family: "configured-video", Protocol: Protocol(definition.Protocol), Kind: TaskKindMulti, Configured: &definition, ConfigVersion: catalog.Version}, true
+	}
 	capability, ok := capabilityByName[model]
 	return capability, ok
+}
+
+// ResolveModelCapability allows a public alias to own its video configuration
+// without requiring the mapped upstream name to be in the built-in catalog.
+func ResolveModelCapability(publicName, upstreamName string) (ModelCapability, bool) {
+	catalog := video_setting.Snapshot()
+	if definition, ok := catalog.Models[publicName]; ok {
+		return ModelCapability{Name: upstreamName, Family: "configured-video", Protocol: Protocol(definition.Protocol), Kind: TaskKindMulti, Configured: &definition, ConfigVersion: catalog.Version}, true
+	}
+	return CapabilityForModel(upstreamName)
+}
+
+// ResolveChannelVideoCapability freezes the effective channel protocol as well
+// as the model definition; subsequent channel edits cannot change running tasks.
+func ResolveChannelVideoCapability(publicName, upstreamName string, settings dto.ChannelSettings) (ModelCapability, bool) {
+	capability, ok := ResolveModelCapability(publicName, upstreamName)
+	if !ok || capability.Configured == nil {
+		return capability, ok
+	}
+	definition := *capability.Configured
+	protocol := settings.VideoModelProtocols[publicName]
+	if protocol == "" {
+		protocol = settings.VideoModelProtocols[upstreamName]
+	}
+	if protocol == "" {
+		protocol = definition.Protocol
+	}
+	if protocol == video_setting.ProtocolInherit {
+		protocol = settings.VideoProtocol
+	}
+	if protocol == "" || protocol == video_setting.ProtocolInherit {
+		return ModelCapability{}, false
+	}
+	definition.Protocol = protocol
+	if err := video_setting.ValidateModel(definition, relaycommon.MaxTaskDurationSeconds); err != nil {
+		return ModelCapability{}, false
+	}
+	capability.Configured = &definition
+	capability.Protocol = Protocol(protocol)
+	return capability, true
 }
 
 func IsContextIRModel(model string) bool {

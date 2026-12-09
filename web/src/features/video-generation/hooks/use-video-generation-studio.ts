@@ -124,10 +124,12 @@ type UseVideoGenerationStudioOptions = {
 
 type SubmissionBatch = {
   payload: VideoGenerationPayload
+  quoteToken?: string
   count: number
 }
 
 type SubmissionBatchResult = {
+  pending: number
   submitted: number
   failed: number
 }
@@ -258,7 +260,7 @@ export function useVideoGenerationStudio(
       batch: SubmissionBatch
     ): Promise<SubmissionBatchResult> => {
       const attempts = Array.from({ length: batch.count }, () =>
-        submitVideoGeneration(batch.payload)
+        submitVideoGeneration(batch.payload, batch.quoteToken)
       )
       const results = await Promise.allSettled(attempts)
       const submitted = results.filter(
@@ -275,10 +277,23 @@ export function useVideoGenerationStudio(
           new Error(t('Failed to submit video generation'))
         )
       }
-      return { submitted, failed }
+      const pending = results.filter(
+        (result) =>
+          result.status === 'fulfilled' &&
+          result.value.status === 'SUBMIT_PENDING'
+      ).length
+      return { submitted, failed, pending }
     },
     onSuccess: (result) => {
       setPollAfterSubmitUntil(Date.now() + 30_000)
+      if (result.pending > 0) {
+        toast.warning(
+          t(
+            'Submission is being confirmed. Check task history before trying again.'
+          )
+        )
+        return
+      }
       if (result.failed > 0) {
         toast.warning(
           t('{{count}} video tasks submitted; {{failed}} failed', {
@@ -300,6 +315,9 @@ export function useVideoGenerationStudio(
     },
     onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: VIDEO_TASKS_QUERY_KEY })
+      void queryClient.invalidateQueries({
+        queryKey: ['video-generation-estimate'],
+      })
     },
   })
 
@@ -325,7 +343,8 @@ export function useVideoGenerationStudio(
               )
             )
           },
-          controller.signal
+          controller.signal,
+          selectedModel?.id
         )
         updateAssets((current) =>
           current.map((item) =>
@@ -355,7 +374,7 @@ export function useVideoGenerationStudio(
         uploadControllersRef.current.delete(asset.id)
       }
     },
-    [t, updateAssets]
+    [t, updateAssets, selectedModel?.id]
   )
 
   const addFiles = useCallback(
@@ -550,6 +569,7 @@ export function useVideoGenerationStudio(
     },
     enabled: quoteIsCurrent,
     staleTime: 15_000,
+    refetchInterval: 60_000,
     gcTime: 60_000,
     retry: false,
     refetchOnWindowFocus: false,
@@ -589,7 +609,13 @@ export function useVideoGenerationStudio(
 
   const generate = useCallback(() => {
     if (!selectedModel) return
-    if (estimatedPrice === null) {
+    if (
+      estimatedPrice === null ||
+      (selectedModel.billingMode === 'per_second' &&
+        (!quoteIsCurrent ||
+          estimateQuery.isFetching ||
+          !estimateQuery.data?.quote_token))
+    ) {
       toast.error(t('Unable to estimate'))
       return
     }
@@ -602,9 +628,25 @@ export function useVideoGenerationStudio(
       assetsRef.current,
       group || undefined
     )
-    submitMutation.mutate({ payload, count: requestCount })
+    if (
+      selectedModel.billingMode === 'per_second' &&
+      estimateQuery.data?.group
+    ) {
+      payload.group = estimateQuery.data.group
+    }
+    submitMutation.mutate({
+      payload,
+      count: requestCount,
+      quoteToken:
+        selectedModel.billingMode === 'per_second'
+          ? estimateQuery.data?.quote_token
+          : undefined,
+    })
   }, [
     estimatedPrice,
+    quoteIsCurrent,
+    estimateQuery.isFetching,
+    estimateQuery.data,
     group,
     requestCount,
     selectedModel,

@@ -4,79 +4,21 @@ import (
 	"strings"
 
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/setting/video_setting"
 )
 
-// GenerationPromptCapability describes the prompt control rendered by the
-// dashboard video-generation form.
-type GenerationPromptCapability struct {
-	Supported bool `json:"supported"`
-	Required  bool `json:"required"`
-	MaxLength int  `json:"max_length"`
-}
-
-// GenerationMediaCapability tells the dashboard both which media may be
-// uploaded and where the resulting URL belongs in the provider request.
-type GenerationMediaCapability struct {
-	Type              string `json:"type"`
-	Field             string `json:"field"`
-	Role              string `json:"role,omitempty"`
-	MinItems          int    `json:"min_items"`
-	MaxItems          int    `json:"max_items"`
-	Accept            string `json:"accept,omitempty"`
-	MaxSizeBytes      int64  `json:"max_size_bytes,omitempty"`
-	MaxTotalSizeBytes int64  `json:"max_total_size_bytes,omitempty"`
-}
-
-// GenerationDurationCapability represents either a bounded integer range or
-// a small explicit set. SmartValue is the provider's automatic-duration value.
-type GenerationDurationCapability struct {
-	Supported  bool  `json:"supported"`
-	Min        int   `json:"min,omitempty"`
-	Max        int   `json:"max,omitempty"`
-	Values     []int `json:"values"`
-	SmartValue *int  `json:"smart_value,omitempty"`
-}
-
-type GenerationDefaults struct {
-	Duration        *int   `json:"duration,omitempty"`
-	AspectRatio     string `json:"aspect_ratio,omitempty"`
-	Resolution      string `json:"resolution,omitempty"`
-	GenerateAudio   *bool  `json:"generate_audio,omitempty"`
-	ReturnLastFrame *bool  `json:"return_last_frame,omitempty"`
-	BatchSize       *int   `json:"batch_size,omitempty"`
-}
-
-type GenerationAdvancedField struct {
-	Name         string   `json:"name"`
-	Path         string   `json:"path"`
-	Widget       string   `json:"widget"`
-	Required     bool     `json:"required"`
-	Options      []string `json:"options,omitempty"`
-	Minimum      *int64   `json:"minimum,omitempty"`
-	Maximum      *int64   `json:"maximum,omitempty"`
-	Step         *int64   `json:"step,omitempty"`
-	DefaultValue any      `json:"default_value,omitempty"`
-	Pattern      string   `json:"pattern,omitempty"`
-}
-
-// GenerationCapabilities is the public, key-free UI contract derived from the
-// same local catalog and rule helpers used by request validation.
-type GenerationCapabilities struct {
-	Prompt            GenerationPromptCapability   `json:"prompt"`
-	Media             []GenerationMediaCapability  `json:"media"`
-	AspectRatios      []string                     `json:"aspect_ratios"`
-	Resolutions       []string                     `json:"resolutions"`
-	Durations         GenerationDurationCapability `json:"durations"`
-	Defaults          GenerationDefaults           `json:"defaults"`
-	SupportsAudio     bool                         `json:"supports_audio"`
-	SupportsLastFrame bool                         `json:"supports_last_frame"`
-	BatchSizes        []int                        `json:"batch_sizes"`
-	AdvancedFields    []GenerationAdvancedField    `json:"advanced_fields"`
-	Requirements      []string                     `json:"requirements"`
-	ReferenceStyle    string                       `json:"reference_style,omitempty"`
-}
+// Video capabilities are shared by the configuration editor, validation and UI.
+type GenerationPromptCapability = video_setting.PromptCapability
+type GenerationMediaCapability = video_setting.MediaCapability
+type GenerationDurationCapability = video_setting.DurationCapability
+type GenerationDefaults = video_setting.Defaults
+type GenerationAdvancedField = video_setting.AdvancedField
+type GenerationCapabilities = video_setting.Capabilities
 
 func GenerationCapabilitiesForModel(capability ModelCapability) GenerationCapabilities {
+	if capability.Configured != nil {
+		return capability.Configured.Capabilities
+	}
 	promptRequired := promptRequiredForCapability(capability)
 	promptSupported := capability.Kind != TaskKindUpscale
 	result := GenerationCapabilities{

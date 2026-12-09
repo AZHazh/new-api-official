@@ -122,6 +122,13 @@ func taskAdjustTokenQuota(ctx context.Context, task *model.Task, delta int) {
 func taskBillingOther(task *model.Task) map[string]interface{} {
 	other := make(map[string]interface{})
 	if bc := task.PrivateData.BillingContext; bc != nil {
+		if price := bc.SecondPricing; price != nil {
+			other["billing_mode"] = "per_second"
+			other["billing_seconds"] = price.Seconds
+			other["resolution"] = price.Resolution
+			other["unit_price_usd"] = price.UnitPriceUSD
+			other["pricing_version"] = price.ConfigVersion
+		}
 		other["model_price"] = bc.ModelPrice
 		if bc.ModelRatio > 0 {
 			other["model_ratio"] = bc.ModelRatio

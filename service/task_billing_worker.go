@@ -157,6 +157,14 @@ func RunTaskBillingWorkerOnce(ctx context.Context, limit int) TaskBillingWorkerS
 			if ctx.Err() != nil {
 				return summary
 			}
+			if task.PrivateData.VideoModel != nil && task.PrivateData.UpstreamTaskID != "" {
+				if _, _, acceptErr := AcceptTaskSubmissionDurably(task.ID, task.PrivateData.UpstreamTaskID, model.TaskStatusQueued, nil); acceptErr != nil {
+					logger.LogWarn(ctx, fmt.Sprintf("recover accepted video submission failed (task=%s): %s", task.TaskID, acceptErr.Error()))
+					_, _ = model.DeferTaskBillingWork(task.ID, task.BillingStatus, 30*time.Second)
+					summary.Failed++
+				}
+				continue
+			}
 			_, expireErr := model.ExpireStaleSubmittingReservedTask(
 				task.ID,
 				submitCutoff,
@@ -204,6 +212,7 @@ func RunTaskBillingWorkerOnce(ctx context.Context, limit int) TaskBillingWorkerS
 			}
 			mutation, refundErr := RefundTaskQuotaDurably(ctx, task.ID, task.FailReason)
 			if refundErr != nil {
+				model.DB.Model(&model.Task{}).Where("id = ? AND billing_status = ?", task.ID, task.BillingStatus).Update("billing_error", common.MaskSensitiveInfo(refundErr.Error()))
 				logger.LogWarn(ctx, fmt.Sprintf("durable task refund failed (task=%s): %s", task.TaskID, refundErr.Error()))
 				if _, deferErr := model.DeferTaskBillingWork(task.ID, task.BillingStatus, 30*time.Second); deferErr != nil {
 					logger.LogWarn(ctx, fmt.Sprintf("defer durable task refund retry failed (task=%s): %s", task.TaskID, deferErr.Error()))
@@ -228,6 +237,7 @@ func RunTaskBillingWorkerOnce(ctx context.Context, limit int) TaskBillingWorkerS
 			}
 			mutation, settleErr := SettleTaskQuotaDurably(ctx, task.ID)
 			if settleErr != nil {
+				model.DB.Model(&model.Task{}).Where("id = ? AND billing_status = ?", task.ID, task.BillingStatus).Update("billing_error", common.MaskSensitiveInfo(settleErr.Error()))
 				logger.LogWarn(ctx, fmt.Sprintf("durable task settlement failed (task=%s): %s", task.TaskID, settleErr.Error()))
 				if _, deferErr := model.DeferTaskBillingWork(task.ID, task.BillingStatus, 30*time.Second); deferErr != nil {
 					logger.LogWarn(ctx, fmt.Sprintf("defer durable task settlement retry failed (task=%s): %s", task.TaskID, deferErr.Error()))

@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 
 	"gorm.io/gorm"
 )
@@ -360,7 +362,22 @@ func SettleTaskBilling(taskID int64) (*TaskBillingMutation, error) {
 			return err
 		}
 		finalQuota := task.ReservedQuota
+		if billing := task.PrivateData.BillingContext; billing != nil && billing.ReviewReason != "" && !billing.ReviewConfirmed {
+			return fmt.Errorf("%w: %s", ErrTaskBillingInvalidState, billing.ReviewReason)
+		}
+		var secondPricing *relaycommon.VideoPriceSnapshot
+		if billing := task.PrivateData.BillingContext; billing != nil && billing.SecondPricing != nil {
+			secondPricing = billing.SecondPricing
+			_, calculated, clamp, err := secondPricing.Calculate()
+			if err != nil || clamp != nil {
+				return fmt.Errorf("%w: invalid per-second charge", ErrTaskBillingInvalidState)
+			}
+			finalQuota = calculated
+		}
 		if billing := task.PrivateData.BillingContext; billing != nil && billing.UpstreamPricing != nil {
+			if secondPricing != nil {
+				return fmt.Errorf("%w: conflicting task billing snapshots", ErrTaskBillingInvalidState)
+			}
 			price := billing.UpstreamPricing
 			_, calculatedQuota, clamp, err := price.Calculate(price.FinalUsage)
 			if err != nil || clamp != nil || price.FinalQuota == nil || calculatedQuota != *price.FinalQuota {
@@ -383,6 +400,9 @@ func SettleTaskBilling(taskID int64) (*TaskBillingMutation, error) {
 					return err
 				}
 			case TaskBillingSourceWallet:
+				if secondPricing != nil && delta > 0 && (secondPricing.MaxOverdraftQuota < 0 || int64(user.Quota)-int64(delta) < -int64(secondPricing.MaxOverdraftQuota)) {
+					return fmt.Errorf("%w: video settlement overdraft limit exceeded", ErrTaskBillingInvalidState)
+				}
 				userUpdates["quota"] = gorm.Expr("quota - ?", delta)
 			default:
 				return fmt.Errorf("%w: unknown funding source", ErrTaskBillingInvalidState)
@@ -394,6 +414,9 @@ func SettleTaskBilling(taskID int64) (*TaskBillingMutation, error) {
 					return err
 				}
 				if err == nil && !token.UnlimitedQuota {
+					if secondPricing != nil && delta > token.RemainQuota {
+						return fmt.Errorf("%w: insufficient token quota for settlement", ErrTaskBillingInvalidState)
+					}
 					if err := tx.Unscoped().Model(&Token{}).Where("id = ?", token.Id).Updates(map[string]any{
 						"remain_quota": gorm.Expr("remain_quota - ?", delta),
 						"used_quota":   gorm.Expr("CASE WHEN used_quota + ? >= 0 THEN used_quota + ? ELSE 0 END", delta, delta),
@@ -419,11 +442,13 @@ func SettleTaskBilling(taskID int64) (*TaskBillingMutation, error) {
 			return err
 		}
 		task.BillingStatus = TaskBillingStatusSettled
+		task.BillingError = ""
 		task.NextPollAt = 0
 		task.UpdatedAt = common.GetTimestamp()
 		if err := tx.Model(&Task{}).Where("id = ?", task.ID).Updates(map[string]any{
 			"quota":          task.Quota,
 			"billing_status": task.BillingStatus,
+			"billing_error":  "",
 			"next_poll_at":   task.NextPollAt,
 			"updated_at":     task.UpdatedAt,
 		}).Error; err != nil {
@@ -525,11 +550,13 @@ func RefundTaskBilling(taskID int64, reason string) (*TaskBillingMutation, error
 
 		task.Quota = 0
 		task.BillingStatus = TaskBillingStatusRefunded
+		task.BillingError = ""
 		task.NextPollAt = 0
 		task.UpdatedAt = common.GetTimestamp()
 		if err := tx.Model(&Task{}).Where("id = ?", task.ID).Updates(map[string]any{
 			"quota":          task.Quota,
 			"billing_status": task.BillingStatus,
+			"billing_error":  "",
 			"next_poll_at":   task.NextPollAt,
 			"updated_at":     task.UpdatedAt,
 		}).Error; err != nil {
@@ -605,13 +632,15 @@ func AcceptTaskSubmission(taskID int64, upstreamTaskID string, submittedStatus T
 		if accepted.BillingStatus != TaskBillingStatusReserved {
 			return fmt.Errorf("%w: cannot accept submission from billing status %q", ErrTaskBillingInvalidState, accepted.BillingStatus)
 		}
-		if accepted.Status != TaskStatusSubmitting {
+		if accepted.Status != TaskStatusSubmitting && !(accepted.Status == TaskStatusSubmitPending && accepted.PrivateData.VideoModel != nil) {
 			if accepted.PrivateData.UpstreamTaskID == upstreamTaskID && accepted.Status == submittedStatus {
 				return nil
 			}
 			return fmt.Errorf("%w: cannot accept submission from task status %q", ErrTaskBillingInvalidState, accepted.Status)
 		}
 		accepted.PrivateData.UpstreamTaskID = upstreamTaskID
+		accepted.NextPollAt = 0
+		accepted.FailReason = ""
 		accepted.Status = submittedStatus
 		if accepted.Progress == "" || accepted.Progress == "0%" {
 			accepted.Progress = "0%"
@@ -621,6 +650,8 @@ func AcceptTaskSubmission(taskID int64, upstreamTaskID string, submittedStatus T
 		}
 		accepted.UpdatedAt = common.GetTimestamp()
 		updates := map[string]any{
+			"next_poll_at": 0,
+			"fail_reason":  "",
 			"private_data": accepted.PrivateData,
 			"status":       accepted.Status,
 			"progress":     accepted.Progress,
@@ -688,8 +719,8 @@ func FindStaleSubmittingReservedTasks(cutoff int64, limit int) ([]*Task, error) 
 		limit = 100
 	}
 	var tasks []*Task
-	err := DB.Where("billing_status = ? AND status = ? AND submit_time > 0 AND submit_time < ?",
-		TaskBillingStatusReserved, TaskStatusSubmitting, cutoff).
+	err := DB.Where("billing_status = ? AND status IN ? AND submit_time > 0 AND submit_time < ? AND (next_poll_at = 0 OR next_poll_at <= ?)",
+		TaskBillingStatusReserved, []TaskStatus{TaskStatusSubmitting, TaskStatusSubmitPending}, cutoff, GetDBTimestamp()).
 		Order("id asc").
 		Limit(limit).
 		Find(&tasks).Error
@@ -704,9 +735,16 @@ func ExpireStaleSubmittingReservedTask(taskID, cutoff int64, reason string) (boo
 		return false, errors.New("invalid task id")
 	}
 	now := GetDBTimestamp()
+	var task Task
+	if err := DB.First(&task, taskID).Error; err != nil {
+		return false, err
+	}
+	if task.PrivateData.VideoModel != nil && (constant.TaskTimeoutMinutes <= 0 || task.SubmitTime+int64(constant.TaskTimeoutMinutes)*60 > now) {
+		return MarkVideoSubmissionPending(taskID, reason)
+	}
 	result := DB.Model(&Task{}).
-		Where("id = ? AND billing_status = ? AND status = ? AND submit_time > 0 AND submit_time < ?",
-			taskID, TaskBillingStatusReserved, TaskStatusSubmitting, cutoff).
+		Where("id = ? AND billing_status = ? AND status IN ? AND submit_time > 0 AND submit_time < ?",
+			taskID, TaskBillingStatusReserved, []TaskStatus{TaskStatusSubmitting, TaskStatusSubmitPending}, cutoff).
 		Updates(map[string]any{
 			"status":         TaskStatusSubmitUnknown,
 			"billing_status": TaskBillingStatusRefundPending,
@@ -792,8 +830,8 @@ func HasPendingTaskBillingWork() bool {
 			TaskBillingStatusReservePending, TaskStatusSubmitting, reserveCutoff, TaskBillingStatusRefundPending, now).
 		Or("billing_status = ? AND status IN ? AND (next_poll_at = 0 OR next_poll_at <= ?)",
 			TaskBillingStatusReserved, []TaskStatus{TaskStatusSuccess, TaskStatusFailure, TaskStatusSubmitUnknown}, now).
-		Or("billing_status = ? AND status = ? AND submit_time > 0 AND submit_time < ?",
-			TaskBillingStatusReserved, TaskStatusSubmitting, submitCutoff)
+		Or("billing_status = ? AND status IN ? AND submit_time > 0 AND submit_time < ? AND (next_poll_at = 0 OR next_poll_at <= ?)",
+			TaskBillingStatusReserved, []TaskStatus{TaskStatusSubmitting, TaskStatusSubmitPending}, submitCutoff, now)
 	err := taskQuery.
 		Limit(1).
 		Pluck("id", &taskID).Error
@@ -934,6 +972,13 @@ func EnsureTaskBillingEventLog(event *TaskBillingEvent, task *Task) error {
 		other["node_name"] = task.PrivateData.NodeName
 	}
 	if context := task.PrivateData.BillingContext; context != nil {
+		if price := context.SecondPricing; price != nil {
+			other["billing_mode"] = "per_second"
+			other["seconds"] = price.Seconds
+			other["resolution"] = price.Resolution
+			other["unit_price_usd"] = price.UnitPriceUSD
+			other["pricing_version"] = price.ConfigVersion
+		}
 		other["model_price"] = context.ModelPrice
 		other["group_ratio"] = context.GroupRatio
 		if len(context.OtherRatios) > 0 {

@@ -1,6 +1,7 @@
 package seedance
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -10,9 +11,11 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relay/channel/task/hailuo"
 	taskcommon "github.com/QuantumNous/new-api/relay/channel/task/taskcommon"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relaykitdto "github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/service"
 )
 
 const maxPublicTaskVideoResults = 4
@@ -118,7 +121,50 @@ func (a *TaskAdaptor) ParseTaskResultForTask(responseBody []byte, task *model.Ta
 	}
 	var details *TaskResultDetails
 	capability, ok := CapabilityForModel(firstNonEmpty(task.Properties.UpstreamModelName, task.Properties.OriginModelName))
-	if ok && capability.Protocol == ProtocolLegacyVideo {
+	protocol := capability.Protocol
+	if task.PrivateData.VideoModel != nil {
+		protocol = Protocol(task.PrivateData.VideoModel.Protocol)
+		ok = true
+	}
+	if ok && protocol == ProtocolMiniMaxNative {
+		var envelope hailuo.QueryTaskResponse
+		if decodeErr := common.Unmarshal(responseBody, &envelope); decodeErr != nil {
+			return nil, nil, nil, nil, nil, decodeErr
+		}
+		if envelope.BaseResp.StatusCode != hailuo.StatusSuccess {
+			return nil, nil, nil, nil, nil, fmt.Errorf("MiniMax polling error: %s", safeUpstreamMessage(envelope.BaseResp.StatusMsg))
+		}
+		result := &relaycommon.TaskInfo{TaskID: envelope.TaskID}
+		switch envelope.Status {
+		case hailuo.TaskStatusPreparing, hailuo.TaskStatusQueueing, hailuo.TaskStatusProcessing:
+			result.Status, result.Progress = string(model.TaskStatusInProgress), "30%"
+		case hailuo.TaskStatusFailed:
+			result.Status, result.Progress, result.Reason = string(model.TaskStatusFailure), "100%", "video generation failed"
+		case hailuo.TaskStatusSuccess:
+			result.Status, result.Progress = string(model.TaskStatusSuccess), "100%"
+			result.Url, err = a.retrieveMiniMaxResultURL(envelope.FileID)
+			if err != nil {
+				return nil, nil, nil, nil, nil, err
+			}
+		default:
+			return nil, nil, nil, nil, nil, fmt.Errorf("unknown MiniMax task status")
+		}
+		stored := StoredTaskData{Protocol: ProtocolMiniMaxNative, Status: publicStatus(result.Status)}
+		if result.Status == string(model.TaskStatusSuccess) {
+			if validateErr := validateMediaURL(result.Url); validateErr != nil {
+				return nil, nil, nil, nil, nil, fmt.Errorf("missing or invalid MiniMax result URL")
+			}
+			resultURLs = []string{result.Url}
+			stored.VideoCount = 1
+			stored.VideoURLs = []string{taskcommon.BuildProxyURL(task.TaskID)}
+		}
+		if result.Status == string(model.TaskStatusFailure) {
+			result.Reason = safeUpstreamMessage(result.Reason)
+			stored.Error = &publicTaskError{Code: "video_generation_failed", Message: result.Reason}
+		}
+		safeData, err = common.Marshal(stored)
+		return result, safeData, resultURLs, nil, nil, err
+	} else if ok && protocol == ProtocolLegacyVideo {
 		details, err = parseLegacyVideoResult(responseBody, task.TaskID)
 	} else {
 		details, err = a.ParseTaskResultDetailsForAction(responseBody, task.TaskID, task.Action)
@@ -127,6 +173,46 @@ func (a *TaskAdaptor) ParseTaskResultForTask(responseBody []byte, task *model.Ta
 		return nil, nil, nil, nil, nil, err
 	}
 	return details.Info, details.SafeData, details.ResultURLs, details.ResultAssets, details.Artifacts, nil
+}
+
+func (a *TaskAdaptor) retrieveMiniMaxResultURL(fileID string) (string, error) {
+	if fileID == "" {
+		return "", fmt.Errorf("MiniMax completed without a file ID")
+	}
+	ctx := a.pollContext
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(a.baseURL, "/")+"/v1/files/retrieve?file_id="+url.QueryEscape(fileID), nil)
+	if err != nil {
+		return "", err
+	}
+	request.Header.Set("Authorization", "Bearer "+a.apiKey)
+	client, err := service.GetHttpClientWithProxy(a.proxy)
+	if err != nil {
+		return "", err
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		return "", err
+	}
+	body, err := readLimitedBody(response.Body)
+	if err != nil {
+		return "", err
+	}
+	if response.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("MiniMax file retrieval returned HTTP %d", response.StatusCode)
+	}
+	var result hailuo.RetrieveFileResponse
+	if err := common.Unmarshal(body, &result); err != nil {
+		return "", err
+	}
+	if result.BaseResp.StatusCode != hailuo.StatusSuccess {
+		return "", fmt.Errorf("MiniMax file retrieval failed")
+	}
+	return result.File.DownloadURL, nil
 }
 
 func parseLegacyVideoResult(responseBody []byte, publicTaskID string) (*TaskResultDetails, error) {
@@ -473,6 +559,9 @@ func buildOpenAIVideoResponse(task *model.Task) ([]byte, error) {
 	response.ID = task.TaskID
 	response.TaskID = task.TaskID
 	response.Model = firstNonEmpty(task.Properties.OriginModelName, task.Properties.UpstreamModelName)
+	if billing := task.PublicVideoBilling(); billing != nil {
+		response.SetMetadata("billing", billing)
+	}
 	response.Status = task.Status.ToVideoStatus()
 	if task.Status == model.TaskStatusNotStart || task.Status == model.TaskStatusSubmitted {
 		response.Status = relaykitdto.VideoStatusQueued
@@ -567,6 +656,9 @@ func buildLegacyTaskResponse(task *model.Task, includeText bool) ([]byte, error)
 
 func publicTaskUsage(task *model.Task) map[string]any {
 	billing := task.PrivateData.BillingContext
+	if billing != nil && billing.SecondPricing != nil && (task.BillingStatus == model.TaskBillingStatusSettled || task.BillingStatus == model.TaskBillingStatusRefunded) {
+		return map[string]any{"amount": float64(task.Quota) / billing.SecondPricing.QuotaPerUSD, "currency": "USD", "seconds": billing.SecondPricing.Seconds}
+	}
 	if billing == nil || billing.UpstreamPricing == nil ||
 		(task.BillingStatus != model.TaskBillingStatusSettled && task.BillingStatus != model.TaskBillingStatusRefunded) {
 		return nil

@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	taskdto "github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/relay/channel"
+	"github.com/QuantumNous/new-api/relay/channel/task/hailuo"
 	taskcommon "github.com/QuantumNous/new-api/relay/channel/task/taskcommon"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
@@ -38,6 +39,8 @@ type TaskAdaptor struct {
 	DependencyResolver DependencyResolver
 	apiKey             string
 	baseURL            string
+	pollContext        context.Context
+	proxy              string
 }
 
 var _ channel.TaskAdaptor = (*TaskAdaptor)(nil)
@@ -46,6 +49,7 @@ func (a *TaskAdaptor) Init(info *relaycommon.RelayInfo) {
 	a.ChannelType = info.ChannelType
 	a.apiKey = info.ApiKey
 	a.baseURL = strings.TrimRight(info.ChannelBaseUrl, "/")
+	a.proxy = info.ChannelSetting.Proxy
 }
 
 func routedModelCapability(info *relaycommon.RelayInfo) (ModelCapability, bool) {
@@ -53,7 +57,10 @@ func routedModelCapability(info *relaycommon.RelayInfo) (ModelCapability, bool) 
 	if info.ChannelMeta != nil {
 		modelName = firstNonEmpty(info.UpstreamModelName, modelName)
 	}
-	return CapabilityForModel(modelName)
+	if info.TaskRelayInfo != nil && info.VideoModel != nil {
+		return ModelCapability{Name: modelName, Protocol: Protocol(info.VideoModel.Protocol), Configured: info.VideoModel}, true
+	}
+	return ResolveModelCapability(info.OriginModelName, modelName)
 }
 
 func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycommon.RelayInfo) *taskdto.TaskError {
@@ -71,6 +78,9 @@ func (a *TaskAdaptor) BuildRequestURL(info *relaycommon.RelayInfo) (string, erro
 		return a.baseURL + "/v1/midjourney/generations/video", nil
 	case ActionVideo:
 		capability, ok := routedModelCapability(info)
+		if ok && capability.Protocol == ProtocolMiniMaxNative {
+			return a.baseURL + "/v1/video_generation", nil
+		}
 		if ok && capability.Protocol == ProtocolLegacyVideo {
 			return a.baseURL + "/v1/video/generations", nil
 		}
@@ -123,7 +133,12 @@ func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayIn
 	if upstreamModel == "" {
 		upstreamModel = parsed.Capability.Name
 	}
-	upstreamCapability, ok := CapabilityForModel(upstreamModel)
+	upstreamCapability, ok := ResolveModelCapability(info.OriginModelName, upstreamModel)
+	if parsed.Capability.Configured != nil {
+		upstreamCapability = parsed.Capability
+		upstreamCapability.Name = upstreamModel
+		ok = true
+	}
 	if !ok || upstreamCapability.Protocol != parsed.Capability.Protocol {
 		return nil, fmt.Errorf("mapped upstream model %q is not compatible with %s", upstreamModel, parsed.Capability.Protocol)
 	}
@@ -133,6 +148,21 @@ func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayIn
 	}
 	if err := a.resolveDependencies(c, info, requestBody, upstreamCapability); err != nil {
 		return nil, err
+	}
+	if upstreamCapability.Protocol == ProtocolMiniMaxNative {
+		seconds, _, err := requestedSeconds(requestBody)
+		if err != nil {
+			return nil, err
+		}
+		native := hailuo.VideoRequest{Model: upstreamModel, Prompt: stringValue(requestBody.Prompt), Duration: &seconds, Resolution: strings.ToUpper(stringValue(requestBody.Metadata.Resolution))}
+		if len(requestBody.Images) > 0 {
+			native.FirstFrameImage = requestBody.Images[0]
+		}
+		body, err := common.Marshal(native)
+		if err != nil {
+			return nil, err
+		}
+		return bytes.NewReader(body), nil
 	}
 
 	body, err := common.Marshal(requestBody)
@@ -281,7 +311,17 @@ func (a *TaskAdaptor) DoResponse(_ *gin.Context, response *http.Response, info *
 	switch info.Action {
 	case ActionVideo:
 		capability, ok := routedModelCapability(info)
-		if ok && capability.Protocol == ProtocolLegacyVideo {
+		if ok && capability.Protocol == ProtocolMiniMaxNative {
+			var task hailuo.VideoResponse
+			if err := common.Unmarshal(body, &task); err != nil {
+				return "", nil, service.TaskErrorWrapper(err, "invalid_upstream_response", http.StatusBadGateway)
+			}
+			if task.BaseResp.StatusCode != 0 {
+				return "", nil, service.TaskErrorWrapper(fmt.Errorf("%s", safeUpstreamMessage(task.BaseResp.StatusMsg)), "upstream_submit_failed", http.StatusBadRequest)
+			}
+			upstreamTaskID = task.TaskID
+			protocol = ProtocolMiniMaxNative
+		} else if ok && capability.Protocol == ProtocolLegacyVideo {
 			var task legacyVideoTaskResponse
 			if err := common.Unmarshal(body, &task); err != nil {
 				return "", nil, service.TaskErrorWrapper(err, "invalid_upstream_response", http.StatusBadGateway)
@@ -353,6 +393,7 @@ func (a *TaskAdaptor) FetchTask(baseURL, key string, body map[string]any, proxy 
 	}
 	action, _ := body["action"].(string)
 	path := "/v1/videos/"
+	escapedTaskID := url.PathEscape(taskID)
 	switch action {
 	case ActionContextIR:
 		path = "/v1/video/generations/"
@@ -360,7 +401,15 @@ func (a *TaskAdaptor) FetchTask(baseURL, key string, body map[string]any, proxy 
 		path = "/v1/midjourney/tasks/"
 	case ActionVideo:
 		modelName, _ := body["model"].(string)
-		if capability, ok := CapabilityForModel(modelName); ok && capability.Protocol == ProtocolLegacyVideo {
+		protocol, _ := body["video_protocol"].(string)
+		if protocol == string(ProtocolMiniMaxNative) {
+			a.baseURL, a.apiKey = baseURL, key
+			a.pollContext, _ = body["context"].(context.Context)
+			a.proxy = proxy
+			path = "/v1/query/video_generation?task_id="
+			escapedTaskID = url.QueryEscape(taskID)
+		}
+		if capability, ok := CapabilityForModel(modelName); protocol == string(ProtocolLegacyVideo) || protocol == "" && ok && capability.Protocol == ProtocolLegacyVideo {
 			path = "/v1/video/generations/"
 		}
 	default:
@@ -370,7 +419,7 @@ func (a *TaskAdaptor) FetchTask(baseURL, key string, body map[string]any, proxy 
 	if requestContext == nil {
 		requestContext = context.Background()
 	}
-	request, err := http.NewRequestWithContext(requestContext, http.MethodGet, strings.TrimRight(baseURL, "/")+path+url.PathEscape(taskID), nil)
+	request, err := http.NewRequestWithContext(requestContext, http.MethodGet, strings.TrimRight(baseURL, "/")+path+escapedTaskID, nil)
 	if err != nil {
 		return nil, err
 	}

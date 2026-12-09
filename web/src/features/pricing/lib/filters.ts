@@ -78,6 +78,9 @@ export function filterByQuotaType(
   quotaType: string
 ): PricingModel[] {
   if (quotaType === QUOTA_TYPES.ALL) return models
+  if (quotaType === QUOTA_TYPES.SECOND) {
+    return models.filter((m) => m.billing_mode === 'per_second')
+  }
   const targetType =
     quotaType === QUOTA_TYPES.TOKEN
       ? QUOTA_TYPE_VALUES.TOKEN
@@ -102,6 +105,9 @@ export function filterByEndpointType(
  * Get model price for sorting
  */
 function getModelPrice(model: PricingModel): number {
+  if (model.billing_mode === 'per_second') {
+    return Math.min(...Object.values(model.second_prices ?? {}))
+  }
   return model.quota_type === 0 ? model.model_ratio : model.model_price || 0
 }
 
@@ -183,7 +189,7 @@ export function extractAllTags(models: PricingModel[]): string[] {
     }
   })
 
-  return Array.from(tagSet).sort((a, b) => a.localeCompare(b))
+  return [...tagSet].sort((a, b) => a.localeCompare(b))
 }
 
 /**

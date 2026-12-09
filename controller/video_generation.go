@@ -21,10 +21,13 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/QuantumNous/new-api/setting/video_setting"
 	"github.com/gin-gonic/gin"
 )
 
 type videoGenerationModel struct {
+	BillingMode       string                          `json:"billing_mode,omitempty"`
+	SecondPrices      map[string]float64              `json:"second_prices,omitempty"`
 	UpstreamPricing   bool                            `json:"upstream_pricing"`
 	ID                string                          `json:"id"`
 	Name              string                          `json:"name"`
@@ -121,7 +124,11 @@ func buildVideoGenerationCatalog(user *model.UserBase, requestedGroup string, gr
 	selectableGroupSet := make(map[string]struct{})
 	channels := make(map[int]*model.Channel)
 	for _, ability := range abilities {
-		if ability.ChannelType != constant.ChannelTypeSeedance {
+		if ability.ChannelType == constant.ChannelTypeSunoAPI {
+			continue
+		}
+		_, configured := video_setting.Get(ability.Model)
+		if ability.ChannelType != constant.ChannelTypeSeedance && !configured {
 			continue
 		}
 		channel, cached := channels[ability.ChannelId]
@@ -140,7 +147,10 @@ func buildVideoGenerationCatalog(user *model.UserBase, requestedGroup string, gr
 		if mappingErr != nil {
 			continue
 		}
-		capability, supported := seedance.CapabilityForModel(mappedModel)
+		capability, supported := seedance.ResolveChannelVideoCapability(ability.Model, mappedModel, channel.GetSetting())
+		if supported && capability.Protocol == seedance.ProtocolMiniMaxNative && ability.ChannelType != constant.ChannelTypeMiniMax {
+			continue
+		}
 		if !supported || capability.Protocol == seedance.ProtocolContextIR {
 			continue
 		}
@@ -195,7 +205,7 @@ func buildVideoGenerationCatalog(user *model.UserBase, requestedGroup string, gr
 			price, priceAvailable = ratio_setting.GetDefaultModelPriceMap()[publicModel]
 		}
 		priceAvailable = priceAvailable && price > 0 && groupRatio > 0 && !math.IsNaN(price) && !math.IsInf(price, 0)
-		upstreamPricing := seedance.IsMiniMaxModel(candidate.capability.Name)
+		upstreamPricing := candidate.capability.Configured == nil && seedance.IsMiniMaxModel(candidate.capability.Name)
 		if upstreamPricing {
 			priceAvailable = false
 		}
@@ -231,6 +241,12 @@ func buildVideoGenerationCatalog(user *model.UserBase, requestedGroup string, gr
 			PriceAvailable:    priceAvailable,
 			Capabilities:      seedance.GenerationCapabilitiesForModel(candidate.capability),
 		})
+		if configured := candidate.capability.Configured; configured != nil && configured.BillingMode == video_setting.BillingPerSecond {
+			entry := &models[len(models)-1]
+			entry.BillingMode = video_setting.BillingPerSecond
+			entry.SecondPrices = configured.SecondPrices
+			entry.PriceAvailable = true
+		}
 	}
 	sort.Slice(models, func(i, j int) bool {
 		if models[i].Featured != models[j].Featured {
@@ -318,7 +334,7 @@ func normalizeDashboardVideoGenerationRequest(body []byte, modelMapping string) 
 	if err != nil {
 		return nil, seedance.ModelCapability{}, err
 	}
-	capability, ok := seedance.CapabilityForModel(mappedModel)
+	capability, ok := seedance.ResolveModelCapability(modelName, mappedModel)
 	if !ok || capability.Protocol == seedance.ProtocolContextIR {
 		return nil, seedance.ModelCapability{}, fmt.Errorf("model is not a supported video-output model")
 	}
@@ -342,6 +358,7 @@ func EstimateSessionVideoGeneration(c *gin.Context) {
 }
 
 func handleSessionVideoGeneration(c *gin.Context, estimate bool) {
+	c.Set("video_session_request", true)
 	identity, ok := requireBrowserSession(c)
 	if !ok {
 		return
@@ -403,10 +420,6 @@ func handleSessionVideoGeneration(c *gin.Context, estimate bool) {
 // EstimateVideoGeneration performs validation and channel model mapping without
 // creating a task or touching balances. Client-supplied prices are never used.
 func EstimateVideoGeneration(c *gin.Context) {
-	if common.GetContextKeyInt(c, constant.ContextKeyChannelType) != constant.ChannelTypeSeedance {
-		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "price estimates require a Seedance MiniMax channel"})
-		return
-	}
 	info, err := relaycommon.GenRelayInfo(c, types.RelayFormatTask, nil, nil)
 	if err != nil {
 		common.ApiError(c, err)
@@ -425,9 +438,36 @@ func EstimateVideoGeneration(c *gin.Context) {
 		return
 	}
 	groupRatio := helper.HandleGroupRatio(c, info)
-	quote, err := adaptor.EstimatePrice(c, info, groupRatio.GroupRatio)
+	var quote *seedance.PriceEstimate
+	if info.VideoModel != nil {
+		if info.ChannelType == constant.ChannelTypeSunoAPI {
+			c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "Suno channels do not support video tasks"})
+			return
+		}
+		if info.VideoModel.Protocol == video_setting.ProtocolMiniMax && info.ChannelType != constant.ChannelTypeMiniMax {
+			c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "MiniMax native video requires a MiniMax channel"})
+			return
+		}
+	}
+	if info.VideoModel != nil && info.VideoModel.BillingMode == video_setting.BillingPerSecond {
+		quote, err = adaptor.EstimateSecondPrice(c, info, groupRatio.GroupRatio)
+	} else if info.VideoModel == nil && info.ChannelType == constant.ChannelTypeSeedance && seedance.IsMiniMaxModel(info.UpstreamModelName) {
+		quote, err = adaptor.EstimatePrice(c, info, groupRatio.GroupRatio)
+	} else {
+		price, priceErr := helper.ModelPriceHelperPerCall(c, info)
+		if priceErr != nil || !price.UsePrice {
+			c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "video price is not configured"})
+			return
+		}
+		amount := float64(price.Quota) / common.QuotaPerUnit
+		quote = &seedance.PriceEstimate{Available: true, Amount: &amount, ReservedAmount: &amount, Currency: "USD", Basis: "fixed", Group: info.UsingGroup}
+	}
 	if err != nil {
-		c.JSON(http.StatusBadGateway, gin.H{"success": false, "message": err.Error()})
+		status := http.StatusBadGateway
+		if info.VideoModel != nil && info.VideoModel.BillingMode == video_setting.BillingPerSecond {
+			status = http.StatusBadRequest
+		}
+		c.JSON(status, gin.H{"success": false, "message": err.Error()})
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"success": true, "data": quote})

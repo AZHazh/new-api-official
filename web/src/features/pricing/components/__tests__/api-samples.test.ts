@@ -33,6 +33,40 @@ const SAMPLE_CONTEXT: VideoSampleContext = {
 }
 
 describe('video API samples', () => {
+  test('an unregistered model sample uses configured seconds, resolution and explicit false/zero defaults', () => {
+    const context: VideoSampleContext = {
+      ...SAMPLE_CONTEXT,
+      modelName: 'custom-video-v9',
+      videoCapabilities: {
+        prompt: { supported: true, required: true, max_length: 1000 },
+        resolutions: ['768p'],
+        aspect_ratios: [],
+        durations: { supported: true, values: [5] },
+        defaults: { duration: 5, resolution: '768p', generate_audio: false },
+        media: [],
+        supports_audio: true,
+        supports_last_frame: false,
+        batch_sizes: [1],
+        requirements: [],
+        advanced_fields: [
+          {
+            name: 'Seed',
+            path: 'metadata.seed',
+            widget: 'number',
+            required: false,
+            default_value: 0,
+          },
+        ],
+      },
+    }
+    const sample = buildVideoSample('typescript', context)
+    assert.match(sample, /custom-video-v9/)
+    assert.match(sample, /"seconds":\s*"5"/)
+    assert.match(sample, /"resolution":\s*"768p"/)
+    assert.match(sample, /"generate_audio":\s*false/)
+    assert.match(sample, /"seed":\s*0/)
+    assert.match(buildVideoSample('python', context), /json\.loads/)
+  })
   test('uses the main videos submit and local query endpoints for video output', () => {
     const sample = buildVideoSample('typescript', SAMPLE_CONTEXT)
 

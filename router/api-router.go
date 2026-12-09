@@ -193,6 +193,9 @@ func SetApiRouter(router *gin.Engine) {
 		{
 			optionRoute.GET("/", controller.GetOptions)
 			optionRoute.PUT("/", controller.UpdateOption)
+			optionRoute.GET("/video-models", controller.GetVideoModelConfig)
+			optionRoute.PUT("/video-models", controller.UpdateVideoModelConfig)
+			optionRoute.PUT("/model-pricing", controller.UpdateModelPricing)
 			optionRoute.POST("/payment_compliance", controller.ConfirmPaymentCompliance)
 			optionRoute.GET("/channel_affinity_cache", controller.GetChannelAffinityCacheStats)
 			optionRoute.DELETE("/channel_affinity_cache", controller.ClearChannelAffinityCache)
@@ -328,6 +331,8 @@ func SetApiRouter(router *gin.Engine) {
 		{
 			taskRoute.GET("/self", middleware.UserAuth(), controller.GetUserTask)
 			taskRoute.GET("/", middleware.AdminAuth(), controller.GetAllTask)
+			taskRoute.POST("/:id/billing/retry", middleware.AdminAuth(), controller.RetryVideoTaskBilling)
+			taskRoute.POST("/:id/recover-submission", middleware.AdminAuth(), controller.RecoverVideoSubmission)
 		}
 
 		vendorRoute := apiRouter.Group("/vendors")

@@ -331,7 +331,7 @@ func seedanceFileUpload(c *gin.Context, dashboardEnvelope bool) {
 var errSeedanceUploadAccessDenied = errors.New("no permitted Seedance video model is available for this token")
 
 func selectSeedanceUploadChannel(c *gin.Context) (*model.Channel, string, error) {
-	channels, err := model.GetEnabledChannelsByType(constant.ChannelTypeSeedance)
+	channels, err := model.GetEnabledVideoUploadChannels()
 	if err != nil {
 		return nil, "", fmt.Errorf("query Seedance channels: %w", err)
 	}
@@ -362,17 +362,18 @@ func selectSeedanceUploadChannel(c *gin.Context) (*model.Channel, string, error)
 		modelName string
 	}
 	eligible := make([]eligibleChannel, 0, len(channels))
+	requestedModel := strings.TrimSpace(c.Query("model"))
 	for _, channel := range channels {
-		if channel.ChannelInfo.IsMultiKey {
-			return nil, "", fmt.Errorf("Seedance channel %d uses unsupported multi-key mode", channel.Id)
-		}
 		matchedModel := ""
 		for _, modelName := range channel.GetModels() {
+			if requestedModel != "" && modelName != requestedModel {
+				continue
+			}
 			upstreamModel, mappingErr := seedance.ResolveMappedModel(modelName, channel.GetModelMapping())
 			if mappingErr != nil {
 				return nil, "", fmt.Errorf("resolve Seedance channel %d model mapping: %w", channel.Id, mappingErr)
 			}
-			if _, supported := seedance.CapabilityForModel(upstreamModel); !supported {
+			if _, supported := seedance.ResolveChannelVideoCapability(modelName, upstreamModel, channel.GetSetting()); !supported {
 				continue
 			}
 			if modelLimited {
@@ -394,13 +395,16 @@ func selectSeedanceUploadChannel(c *gin.Context) (*model.Channel, string, error)
 			}
 		}
 		if matchedModel != "" {
+			if channel.ChannelInfo.IsMultiKey {
+				return nil, "", fmt.Errorf("Seedance channel %d uses unsupported multi-key mode", channel.Id)
+			}
 			eligible = append(eligible, eligibleChannel{channel: channel, modelName: matchedModel})
 		}
 	}
 	if len(eligible) == 0 {
 		return nil, "", errSeedanceUploadAccessDenied
 	}
-	if len(eligible) != 1 {
+	if len(eligible) != 1 && requestedModel == "" {
 		return nil, "", fmt.Errorf("multiple Seedance channels are eligible for uploads; configure exactly one")
 	}
 	return eligible[0].channel, eligible[0].modelName, nil

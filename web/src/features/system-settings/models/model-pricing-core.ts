@@ -21,6 +21,7 @@ import * as z from 'zod'
 import { combineBillingExpr } from '@/features/pricing/lib/billing-expr'
 
 import { formatPricingNumber } from './pricing-format'
+import type { VideoDefinition } from './video-model-config'
 
 export const createModelPricingSchema = (t: (key: string) => string) =>
   z.object({
@@ -39,7 +40,11 @@ export type ModelPricingFormValues = z.infer<
   ReturnType<typeof createModelPricingSchema>
 >
 
-export type PricingMode = 'per-token' | 'per-request' | 'tiered_expr'
+export type PricingMode =
+  | 'per-token'
+  | 'per-request'
+  | 'tiered_expr'
+  | 'per_second'
 
 export type LaneKey =
   | 'completion'
@@ -59,6 +64,7 @@ export type ModelRatioData = {
   imageRatio?: string
   audioRatio?: string
   audioCompletionRatio?: string
+  videoModel?: VideoDefinition
   billingMode?: PricingMode
   billingExpr?: string
   requestRuleExpr?: string

@@ -78,6 +78,14 @@ import {
 } from '@/features/system-settings/hooks/use-system-options'
 import { useUpdateOption } from '@/features/system-settings/hooks/use-update-option'
 import { normalizeJsonString } from '@/features/system-settings/models/utils'
+import {
+  defaultVideoDefinition,
+  parseVideoCatalog,
+  validateSecondPricing,
+  savePricingOptions,
+  type VideoDefinition,
+} from '@/features/system-settings/models/video-model-config'
+import { VideoPricingEditor } from '@/features/system-settings/models/video-pricing-editor'
 import type { ModelSettings } from '@/features/system-settings/types'
 import { safeJsonParse } from '@/features/system-settings/utils/json-parser'
 
@@ -109,7 +117,7 @@ const extendedModelFormSchema = z.object({
 
 type ExtendedModelFormValues = z.infer<typeof extendedModelFormSchema>
 
-type PricingMode = 'per-token' | 'per-request'
+type PricingMode = 'per-token' | 'per-request' | 'per_second'
 type PricingSubMode = 'ratio' | 'price'
 
 type PricingFields = Pick<
@@ -170,6 +178,12 @@ function readPricingConfig(
 ): PricingConfig {
   if (!settings || !modelName) return EMPTY_PRICING_CONFIG
 
+  if (
+    parseVideoCatalog(settings['video_setting.models']).models[modelName]
+      ?.billing_mode === 'per_second'
+  ) {
+    return { ...EMPTY_PRICING_CONFIG, mode: 'per_second' }
+  }
   const price = lookupModelRatio(settings.ModelPrice, modelName)
   const ratio = lookupModelRatio(settings.ModelRatio, modelName)
   const cacheRatio = lookupModelRatio(settings.CacheRatio, modelName)
@@ -243,6 +257,8 @@ export function ModelMutateDrawer({
   const isEditing = Boolean(currentModelId)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [pricingMode, setPricingMode] = useState<PricingMode>('per-token')
+  const [videoModel, setVideoModel] = useState<VideoDefinition>()
+  const [videoValid, setVideoValid] = useState(true)
   const [pricingSubMode, setPricingSubMode] = useState<PricingSubMode>('ratio')
   const [advancedOpen, setAdvancedOpen] = useState(false)
   const [promptPrice, setPromptPrice] = useState('')
@@ -287,6 +303,7 @@ export function ModelMutateDrawer({
   const modelSettings = useMemo(() => {
     if (!systemOptionsData?.data) return null
     const defaultModelSettings: ModelSettings = {
+      'video_setting.models': '{"version":0,"models":{}}',
       'minimax_pricing.extra_per_second_cny': '{}',
       'global.pass_through_request_enabled': false,
       'global.thinking_model_blacklist': '[]',
@@ -424,6 +441,11 @@ export function ModelMutateDrawer({
       )
       setLoadedPricingName(model.model_name)
       setPricingMode(pricing.mode)
+      setVideoModel(
+        parseVideoCatalog(modelSettingsRef.current?.['video_setting.models'])
+          .models[model.model_name]
+      )
+      setVideoValid(true)
       setPromptPrice(pricing.promptPrice)
       setCompletionPrice(pricing.completionPrice)
       setAdvancedOpen(pricing.advancedOpen)
@@ -450,6 +472,11 @@ export function ModelMutateDrawer({
       setLoadedPricingName(modelName)
       setPricingSubMode('ratio')
       setPricingMode(pricing.mode)
+      setVideoModel(
+        parseVideoCatalog(modelSettingsRef.current?.['video_setting.models'])
+          .models[modelName]
+      )
+      setVideoValid(true)
       setPromptPrice(pricing.promptPrice)
       setCompletionPrice(pricing.completionPrice)
       setAdvancedOpen(pricing.advancedOpen)
@@ -470,6 +497,25 @@ export function ModelMutateDrawer({
 
   const onSubmit = useCallback(
     async (values: ExtendedModelFormValues): Promise<void> => {
+      if (
+        pricingMode === 'per_second' &&
+        (!videoValid || !validateSecondPricing(videoModel))
+      ) {
+        toast.error(
+          t('Every video resolution requires a positive per-second price.')
+        )
+        return
+      }
+      if (
+        oldModelName &&
+        oldModelName !== values.model_name &&
+        parseVideoCatalog(modelSettings?.['video_setting.models']).models[
+          values.model_name
+        ]
+      ) {
+        toast.error(t('Target model already has video configuration.'))
+        return
+      }
       setIsSubmitting(true)
       try {
         const submitData = {
@@ -682,9 +728,42 @@ export function ModelMutateDrawer({
               })
             }
 
-            // Apply all updates (including deletions when clearing fields)
-            for (const update of updates) {
-              await updateOption.mutateAsync(update)
+            const videoCatalog = parseVideoCatalog(
+              modelSettings['video_setting.models']
+            )
+            const previous = videoCatalog.models[oldModelName || finalModelName]
+            if (videoModel || previous) {
+              if (
+                oldModelName &&
+                oldModelName !== finalModelName &&
+                videoCatalog.models[finalModelName]
+              ) {
+                throw new Error(
+                  t('Target model already has video configuration.')
+                )
+              }
+              if (oldModelName && oldModelName !== finalModelName) {
+                delete videoCatalog.models[oldModelName]
+              }
+              videoCatalog.models[finalModelName] = {
+                ...(videoModel ?? previous),
+                billing_mode: pricingMode === 'per_second' ? 'per_second' : '',
+              }
+              updates.push({
+                key: 'video_setting.models',
+                value: JSON.stringify(videoCatalog),
+              })
+              await savePricingOptions(
+                Object.fromEntries(updates.map((u) => [u.key, u.value]))
+              )
+              queryClient.invalidateQueries({
+                queryKey: ['video-model-config'],
+              })
+              queryClient.invalidateQueries({ queryKey: ['pricing'] })
+            } else {
+              for (const update of updates) {
+                await updateOption.mutateAsync(update)
+              }
             }
           }
 
@@ -711,6 +790,9 @@ export function ModelMutateDrawer({
       queryClient,
       onOpenChange,
       pricingMode,
+      videoModel,
+      videoValid,
+      t,
       oldModelName,
       loadedPricingName,
       modelSettings,
@@ -990,10 +1072,17 @@ export function ModelMutateDrawer({
                 <Label>{t('Pricing mode')}</Label>
                 <RadioGroup
                   value={pricingMode}
-                  onValueChange={(value) =>
+                  onValueChange={(value) => {
                     setPricingMode(value as PricingMode)
-                  }
+                    if (value === 'per_second' && !videoModel) {
+                      setVideoModel(defaultVideoDefinition())
+                    }
+                  }}
                 >
+                  <div className='flex items-center space-x-2'>
+                    <RadioGroupItem value='per_second' id='drawer-per-second' />
+                    <Label htmlFor='drawer-per-second'>{t('Per-second')}</Label>
+                  </div>
                   <div className='flex items-center space-x-2'>
                     <RadioGroupItem value='per-token' id='per-token' />
                     <Label htmlFor='per-token' className='font-normal'>
@@ -1009,7 +1098,14 @@ export function ModelMutateDrawer({
                 </RadioGroup>
               </div>
 
-              {pricingMode === 'per-request' ? (
+              {pricingMode === 'per_second' && (
+                <VideoPricingEditor
+                  value={videoModel}
+                  onChange={setVideoModel}
+                  onValidityChange={setVideoValid}
+                />
+              )}
+              {pricingMode === 'per-request' && (
                 <FormField
                   control={form.control}
                   name='price'
@@ -1038,7 +1134,8 @@ export function ModelMutateDrawer({
                     </FormItem>
                   )}
                 />
-              ) : (
+              )}
+              {pricingMode === 'per-token' && (
                 <>
                   <div className='space-y-4'>
                     <Label>{t('Input mode')}</Label>

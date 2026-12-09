@@ -79,6 +79,7 @@ import { DynamicPricingBreakdown } from './dynamic-pricing-breakdown'
 import { ModelBillingModeBadge } from './model-billing-mode-badge'
 import { ModelDetailsApi } from './model-details-api'
 import { ModelDetailsPerformance } from './model-details-performance'
+import { SecondPriceTable } from './second-pricing'
 
 // ----------------------------------------------------------------------------
 // Local UI helpers
@@ -624,6 +625,17 @@ function PriceSection(props: {
     },
   ]
 
+  if (props.model.billing_mode === 'per_second') {
+    return (
+      <SecondPriceTable
+        model={props.model}
+        showRechargePrice={props.showRechargePrice}
+        priceRate={props.priceRate}
+        exchangeRate={props.usdExchangeRate}
+      />
+    )
+  }
+
   if (dynamicSummary) {
     if (dynamicSummary.isSpecialExpression) {
       return (
@@ -892,6 +904,19 @@ function GroupPricingSection(props: {
     }
     return types
   }, [props.model, t])
+
+  if (props.model.billing_mode === 'per_second') {
+    return (
+      <SecondPriceTable
+        model={props.model}
+        groups={availableGroups}
+        groupRatio={props.groupRatio}
+        showRechargePrice={showRechargePrice}
+        priceRate={props.priceRate}
+        exchangeRate={props.usdExchangeRate}
+      />
+    )
+  }
 
   if (availableGroups.length === 0) {
     return (
