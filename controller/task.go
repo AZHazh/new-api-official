@@ -47,6 +47,7 @@ func GetAllTask(c *gin.Context) {
 		Status:         c.Query("status"),
 		Action:         c.Query("action"),
 		Actions:        taskActionsQuery(c),
+		Source:         c.Query("source"),
 		StartTimestamp: startTimestamp,
 		EndTimestamp:   endTimestamp,
 		ChannelID:      c.Query("channel_id"),
@@ -73,6 +74,7 @@ func GetUserTask(c *gin.Context) {
 		Status:         c.Query("status"),
 		Action:         c.Query("action"),
 		Actions:        taskActionsQuery(c),
+		Source:         c.Query("source"),
 		StartTimestamp: startTimestamp,
 		EndTimestamp:   endTimestamp,
 	}

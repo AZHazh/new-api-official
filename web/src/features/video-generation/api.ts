@@ -310,6 +310,7 @@ export async function getVideoTasks(): Promise<VideoTaskPage> {
       p: 1,
       page_size: 100,
       actions: 'seedance_video,seedance_midjourney_video',
+      source: 'dashboard',
       start_timestamp: historyStartTimestamp,
     },
     disableDuplicate: true,

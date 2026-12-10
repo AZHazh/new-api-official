@@ -837,6 +837,7 @@ func TaskModel2Dto(task *model.Task) *dto.TaskDto {
 		UpdatedAt:  task.UpdatedAt,
 		TaskID:     task.TaskID,
 		Platform:   string(task.Platform),
+		Source:     task.Source,
 		UserId:     task.UserId,
 		Group:      task.Group,
 		ChannelId:  task.ChannelId,

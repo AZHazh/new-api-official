@@ -5,6 +5,11 @@ import "strings"
 type TaskPlatform string
 
 const (
+	TaskSourceAPI       = "api"
+	TaskSourceDashboard = "dashboard"
+)
+
+const (
 	TaskPlatformSuno       TaskPlatform = "suno"
 	TaskPlatformMidjourney TaskPlatform = "mj"
 	TaskPlatformSeedance   TaskPlatform = "61"

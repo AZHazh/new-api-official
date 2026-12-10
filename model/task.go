@@ -62,6 +62,7 @@ type Task struct {
 	UpdatedAt int64                 `json:"updated_at"`
 	TaskID    string                `json:"task_id" gorm:"type:varchar(191);index"` // 第三方id，不一定有/ song id\ Task id
 	Platform  constant.TaskPlatform `json:"platform" gorm:"type:varchar(30);index"` // 平台
+	Source    string                `json:"source,omitempty" gorm:"type:varchar(20);index"`
 	UserId    int                   `json:"user_id" gorm:"index"`
 	Group     string                `json:"group" gorm:"type:varchar(50)"` // 修正计费用
 	ChannelId int                   `json:"channel_id" gorm:"index"`
@@ -203,6 +204,7 @@ type SyncTaskQueryParams struct {
 	UserID         string
 	Action         string
 	Actions        []string
+	Source         string
 	Status         string
 	StartTimestamp int64
 	EndTimestamp   int64
@@ -212,6 +214,10 @@ type SyncTaskQueryParams struct {
 func InitTask(platform constant.TaskPlatform, relayInfo *commonRelay.RelayInfo) *Task {
 	properties := Properties{}
 	privateData := TaskPrivateData{}
+	source := constant.TaskSourceAPI
+	if relayInfo.TaskRelayInfo != nil && relayInfo.TaskSource == constant.TaskSourceDashboard {
+		source = constant.TaskSourceDashboard
+	}
 	if relayInfo != nil && relayInfo.ChannelMeta != nil {
 		if relayInfo.ChannelMeta.ChannelType == constant.ChannelTypeGemini ||
 			relayInfo.ChannelMeta.ChannelType == constant.ChannelTypeVertexAi {
@@ -242,6 +248,7 @@ func InitTask(platform constant.TaskPlatform, relayInfo *commonRelay.RelayInfo) 
 		Progress:    "0%",
 		ChannelId:   relayInfo.ChannelId,
 		Platform:    platform,
+		Source:      source,
 		Properties:  properties,
 		PrivateData: privateData,
 	}
@@ -254,6 +261,9 @@ func TaskGetAllUserTask(userId int, startIdx int, num int, queryParams SyncTaskQ
 
 	// 初始化查询构建器
 	query := DB.Where("user_id = ?", userId)
+	if queryParams.Source != "" {
+		query = query.Where("source = ?", queryParams.Source)
+	}
 
 	if queryParams.TaskID != "" {
 		query = query.Where("task_id = ?", queryParams.TaskID)
@@ -292,6 +302,9 @@ func TaskGetAllTasks(startIdx int, num int, queryParams SyncTaskQueryParams) []*
 
 	// 初始化查询构建器
 	query := DB
+	if queryParams.Source != "" {
+		query = query.Where("source = ?", queryParams.Source)
+	}
 
 	// 添加过滤条件
 	if queryParams.ChannelID != "" {
@@ -599,6 +612,9 @@ type TaskQuotaUsage struct {
 func TaskCountAllTasks(queryParams SyncTaskQueryParams) int64 {
 	var total int64
 	query := DB.Model(&Task{})
+	if queryParams.Source != "" {
+		query = query.Where("source = ?", queryParams.Source)
+	}
 	if queryParams.ChannelID != "" {
 		query = query.Where("channel_id = ?", queryParams.ChannelID)
 	}
@@ -636,6 +652,9 @@ func TaskCountAllTasks(queryParams SyncTaskQueryParams) int64 {
 func TaskCountAllUserTask(userId int, queryParams SyncTaskQueryParams) int64 {
 	var total int64
 	query := DB.Model(&Task{}).Where("user_id = ?", userId)
+	if queryParams.Source != "" {
+		query = query.Where("source = ?", queryParams.Source)
+	}
 	if queryParams.TaskID != "" {
 		query = query.Where("task_id = ?", queryParams.TaskID)
 	}

@@ -606,6 +606,13 @@ func GenRelayInfo(c *gin.Context, relayFormat types.RelayFormat, request dto.Req
 		return nil, errors.New("failed to build relay info")
 	}
 
+	if info.TaskRelayInfo != nil {
+		info.TaskSource = constant.TaskSourceAPI
+		if c.GetBool("video_session_request") {
+			info.TaskSource = constant.TaskSourceDashboard
+		}
+	}
+
 	info.InitRequestConversionChain()
 	return info, nil
 }
@@ -824,6 +831,7 @@ func (info *RelayInfo) HasSendResponse() bool {
 }
 
 type TaskRelayInfo struct {
+	TaskSource   string
 	VideoModel   *video_setting.Model
 	VideoPrice   *VideoPriceSnapshot
 	Action       string
