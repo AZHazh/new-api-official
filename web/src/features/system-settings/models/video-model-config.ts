@@ -120,7 +120,21 @@ export function defaultVideoDefinition(): VideoDefinition {
       aspect_ratios: ['16:9', '9:16', '1:1'],
       durations: { supported: true, min: 1, max: 15, step: 1, values: [] },
       defaults: { duration: 5, resolution: '720p', aspect_ratio: '16:9' },
-      media: [],
+      media: [
+        { type: 'image', field: 'images', min_items: 0, max_items: 3 },
+        {
+          type: 'video',
+          field: 'metadata.video_urls',
+          min_items: 0,
+          max_items: 3,
+        },
+        {
+          type: 'audio',
+          field: 'metadata.audio_urls',
+          min_items: 0,
+          max_items: 3,
+        },
+      ],
       supports_audio: false,
       supports_last_frame: false,
       batch_sizes: [1],
@@ -134,6 +148,16 @@ export function validateSecondPricing(
   value: VideoDefinition | undefined
 ): boolean {
   if (!value || !value.capabilities.resolutions.length) return false
+  const resolutions = value.capabilities.resolutions
+  if (
+    new Set(resolutions).size !== resolutions.length ||
+    resolutions.some(
+      (resolution) =>
+        !resolution || resolution !== resolution.trim().toLowerCase()
+    )
+  ) {
+    return false
+  }
   return value.capabilities.resolutions.every((resolution) => {
     const price = value.second_prices?.[resolution]
     return typeof price === 'number' && Number.isFinite(price) && price > 0
