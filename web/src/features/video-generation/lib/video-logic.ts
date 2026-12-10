@@ -430,12 +430,19 @@ function generationCapabilityFields(
       defaultValue: defaults.return_last_frame === true,
     })
   }
-  selectField(
-    'batch_size',
-    'Batch size',
-    capability.batch_sizes,
-    defaults.batch_size
-  )
+  // A fixed batch size of one describes single-video requests, which do not
+  // accept a batch_size request field.
+  if (
+    Array.isArray(capability.batch_sizes) &&
+    capability.batch_sizes.some((size) => Number(size) > 1)
+  ) {
+    selectField(
+      'batch_size',
+      'Batch size',
+      capability.batch_sizes,
+      defaults.batch_size
+    )
+  }
 
   if (Array.isArray(capability.advanced_fields)) {
     for (const rawField of capability.advanced_fields) {

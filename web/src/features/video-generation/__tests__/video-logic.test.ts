@@ -236,6 +236,50 @@ describe('video generation contract', () => {
     )
   })
 
+  test('omits batch_size for models limited to single-video requests', () => {
+    const model = modelFrom({
+      resolutions: ['768p'],
+      durations: { supported: true, values: [5] },
+      batch_sizes: [1],
+      defaults: { duration: 5, resolution: '768p', batch_size: 1 },
+    })
+    const payload = buildGenerationPayload(
+      model,
+      {
+        ...buildInitialValues(model),
+        prompt: 'A moving camera',
+        batch_size: 1,
+      },
+      [],
+      undefined
+    )
+
+    assert.deepEqual(payload, {
+      model: 'seedance-test',
+      prompt: 'A moving camera',
+      seconds: '5',
+      metadata: { resolution: '768p' },
+    })
+  })
+
+  test('preserves default and selected batch sizes for native video batches', () => {
+    const model = modelFrom({
+      batch_sizes: [1, 2, 4],
+      defaults: { batch_size: 1 },
+    })
+    const values = { ...buildInitialValues(model), prompt: 'A moving camera' }
+
+    assert.equal(
+      buildGenerationPayload(model, values, [], undefined).batch_size,
+      1
+    )
+    assert.equal(
+      buildGenerationPayload(model, { ...values, batch_size: 4 }, [], undefined)
+        .batch_size,
+      4
+    )
+  })
+
   test('normalizes media field, role, and item bounds independently', () => {
     const model = modelFrom({
       media: [
