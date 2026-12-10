@@ -16,6 +16,10 @@ func SetVideoRouter(router *gin.Engine) {
 		videoDashboardRouter.POST("/optimize", controller.OptimizeVideoPrompt)
 	}
 
+	videoCatalogRouter := router.Group("/v1/video")
+	videoCatalogRouter.Use(middleware.RouteTag("relay"), middleware.TokenAuth())
+	videoCatalogRouter.GET("/models", controller.ListTokenVideoModels)
+
 	seedanceSessionUploadRouter := router.Group("/pg")
 	seedanceSessionUploadRouter.Use(middleware.RouteTag("relay"))
 	seedanceSessionUploadRouter.Use(middleware.SystemPerformanceCheck())

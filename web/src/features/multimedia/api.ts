@@ -65,7 +65,7 @@ export async function submitImageGeneration(
 export async function uploadImage(file: File): Promise<MediaAsset> {
   const body = new FormData()
   body.append('file', file, file.name)
-  const response = await api.post<Envelope<MediaAsset>>(
+  const response = await api.postForm<Envelope<MediaAsset>>(
     '/api/multimedia/assets',
     body,
     {
