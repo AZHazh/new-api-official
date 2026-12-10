@@ -97,6 +97,45 @@ func GetVideoGenerationModels(c *gin.Context) {
 	c.JSON(http.StatusOK, gin.H{"success": true, "message": "", "data": catalog})
 }
 
+// ListTokenVideoModels returns the public contracts for video models available to
+// the calling API key. Channel mappings, credentials and prices stay server-side.
+func ListTokenVideoModels(c *gin.Context) {
+	groups, err := getModelListGroups(c)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	user, err := model.GetUserCache(c.GetInt("id"))
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	requestedGroup := groups.tokenGroup
+	if requestedGroup == "" {
+		requestedGroup = groups.userGroup
+	}
+	catalog, err := buildVideoGenerationCatalog(user, requestedGroup, groups.ownerGroups)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	limited := common.GetContextKeyBool(c, constant.ContextKeyTokenModelLimitEnabled)
+	rawLimit, _ := common.GetContextKey(c, constant.ContextKeyTokenModelLimit)
+	limit, _ := rawLimit.(map[string]bool)
+	type contract struct {
+		ID           string                          `json:"id"`
+		Capabilities seedance.GenerationCapabilities `json:"capabilities"`
+	}
+	contracts := make([]contract, 0, len(catalog.Models))
+	for _, entry := range catalog.Models {
+		if limited && !limit[entry.ID] && !limit[ratio_setting.FormatMatchingModelName(entry.ID)] {
+			continue
+		}
+		contracts = append(contracts, contract{ID: entry.ID, Capabilities: entry.Capabilities})
+	}
+	c.JSON(http.StatusOK, gin.H{"success": true, "data": gin.H{"models": contracts}})
+}
+
 func videoGenerationGroups(userGroup, requestedGroup string) ([]string, error) {
 	if requestedGroup == "auto" {
 		groups := service.GetUserAutoGroup(userGroup)

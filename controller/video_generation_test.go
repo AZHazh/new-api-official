@@ -223,6 +223,42 @@ func TestBuildVideoGenerationCatalogUsesRoutingAliasesAndSitePrice(t *testing.T)
 	assert.Equal(t, []string{"default", "auto"}, catalog.Groups)
 }
 
+func TestTokenVideoCatalogReturnsMappedCapabilitiesAndHonorsModelLimits(t *testing.T) {
+	db := setupVideoGenerationCatalogTest(t)
+	require.NoError(t, db.AutoMigrate(&model.User{}))
+	require.NoError(t, db.Create(&model.User{Id: 811, Username: "catalog-token", Group: "default", Status: common.UserStatusEnabled}).Error)
+	mapping := `{"friendly-video":"minimax-h3-comfyui-max","other-video":"seedance-2.5-standard-t2v"}`
+	require.NoError(t, db.Create(&model.Channel{Id: 7401, Type: constant.ChannelTypeSeedance, Key: "key", Status: common.ChannelStatusEnabled, Models: "friendly-video,other-video", Group: "default", ModelMapping: &mapping}).Error)
+	for _, name := range []string{"friendly-video", "other-video"} {
+		require.NoError(t, db.Create(&model.Ability{Group: "default", Model: name, ChannelId: 7401, Enabled: true}).Error)
+	}
+	writer := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(writer)
+	ctx.Request = httptest.NewRequest(http.MethodGet, "/v1/video/models", nil)
+	ctx.Set("id", 811)
+	common.SetContextKey(ctx, constant.ContextKeyUserGroup, "default")
+	common.SetContextKey(ctx, constant.ContextKeyTokenModelLimitEnabled, true)
+	common.SetContextKey(ctx, constant.ContextKeyTokenModelLimit, map[string]bool{"friendly-video": true})
+	ListTokenVideoModels(ctx)
+	require.Equal(t, http.StatusOK, writer.Code)
+	var response struct {
+		Data struct {
+			Models []struct {
+				ID           string                          `json:"id"`
+				Capabilities seedance.GenerationCapabilities `json:"capabilities"`
+			} `json:"models"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(writer.Body.Bytes(), &response))
+	require.Len(t, response.Data.Models, 1)
+	entry := response.Data.Models[0]
+	assert.Equal(t, "friendly-video", entry.ID)
+	assert.Contains(t, entry.Capabilities.Resolutions, "608p")
+	assert.Equal(t, 3, entry.Capabilities.Durations.Min)
+	assert.Equal(t, 15, entry.Capabilities.Durations.Max)
+	assert.NotContains(t, writer.Body.String(), "minimax-h3-comfyui-max")
+}
+
 func TestVideoGenerationGroupsRejectsUnavailableGroup(t *testing.T) {
 	setupVideoGenerationCatalogTest(t)
 
